@@ -28,6 +28,8 @@ def to_tensor(
     if isinstance(data, torch.Tensor):
         return data
     elif isinstance(data, np.ndarray):
+        if any(s < 0 for s in data.strides):
+            data = np.ascontiguousarray(data)
         return torch.from_numpy(data)
     elif isinstance(data, Sequence) and not mmengine.is_str(data):
         return torch.tensor(data)

@@ -74,6 +74,12 @@ def _backward(ctx, grad_output):
                                             *ctx.params), None, None, None)
 
 
+def _double_backward(ctx, grad_grad):
+    # the op is linear: the derivative of its backward is its forward
+    return (torch.ops.mmcv.psamask_forward(grad_grad,
+                                           *ctx.params), None, None, None)
+
+
 @ext_loader.on_load
 def _register():
 
@@ -89,6 +95,10 @@ def _register():
 
     torch.library.register_autograd(
         'mmcv::psamask_forward', _backward, setup_context=_setup_context)
+    torch.library.register_autograd(
+        'mmcv::psamask_backward',
+        _double_backward,
+        setup_context=_setup_context)
 
 
 class PSAMaskFunction(Function):

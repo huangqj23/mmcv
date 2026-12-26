@@ -16,6 +16,7 @@ This folder contains all non-python code for MMCV custom ops. Please follow the 
 └── pytorch
     ├── module.cpp
     ├── info.cpp
+    ├── cuda_only.cpp
     ├── ...
     ├── ops.cpp
     ├── cuda
@@ -101,7 +102,7 @@ This fork (branch `nv`) builds for NVIDIA GPUs and CPU only.
    #endif
    ```
 
-   Define the schema outside `#ifdef MMCV_WITH_CUDA` even for a CUDA-only op, so that a CPU-only build still knows the op.
+   Define the schema outside `#ifdef MMCV_WITH_CUDA` even for a CUDA-only op, so that a CPU-only build still knows the op. Such an op also goes on the list in `pytorch/cuda_only.cpp`, which makes it say that it needs a GPU when it gets CPU tensors.
 
 3. In the Python module, register the fake function (output shapes, for `torch.compile` and export) and the backward. They need the op to exist, so they run when the library is loaded.
 
@@ -118,6 +119,8 @@ This fork (branch `nv`) builds for NVIDIA GPUs and CPU only.
 
        torch.library.register_autograd(
            'mmcv::new_ops_forward', _backward, setup_context=_setup_context)
+       # second derivatives raise, instead of coming out as zero
+       ext_loader.not_differentiable('mmcv::new_ops_backward')
 
 
    def new_ops(input, param):
@@ -125,4 +128,4 @@ This fork (branch `nv`) builds for NVIDIA GPUs and CPU only.
        return torch.ops.mmcv.new_ops_forward(input, param)
    ```
 
-4. Add the op to `tests/test_ops/test_torch_library.py`, which runs `torch.library.opcheck` on every op.
+4. Add the op to `tests/test_ops/test_torch_library.py`, which runs `torch.library.opcheck` on every op. A CUDA-only op also goes in the set `CUDA_ONLY` there.

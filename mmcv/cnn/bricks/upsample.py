@@ -1,13 +1,14 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-import inspect
 from typing import Dict, Optional
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from mmengine.model import xavier_init
-from mmengine.registry import (MODELS, cfg_type_matches, cfg_type_name,
-                               is_import_path, resolve_cfg_type)
+from mmengine.registry import MODELS
+
+from mmcv.utils.cfg_type import (cfg_type_matches, cfg_type_name,
+                                 is_import_path, resolve_cfg_type)
 
 MODELS.register_module('nearest', module=nn.Upsample)
 MODELS.register_module('bilinear', module=nn.Upsample)

@@ -157,7 +157,7 @@ class VGG(nn.Module):
         else:
             return tuple(outs)
 
-    def train(self, mode: bool = True) -> None:
+    def train(self, mode: bool = True) -> 'VGG':
         super().train(mode)
         if self.bn_eval:
             for m in self.modules():
@@ -174,3 +174,4 @@ class VGG(nn.Module):
                     mod.eval()
                     for param in mod.parameters():
                         param.requires_grad = False
+        return self

@@ -150,3 +150,21 @@ class TestDeformRoIPool:
     ])
     def test_deform_roi_pool_allclose(self, device, dtype):
         self._test_deform_roi_pool_allclose(device, dtype)
+
+    @pytest.mark.skipif(not IS_CUDA_AVAILABLE, reason='requires CUDA support')
+    @pytest.mark.parametrize('with_offset', [False, True])
+    def test_deform_roi_pool_empty_rois(self, with_offset):
+        from mmcv.ops import deform_roi_pool
+        x = torch.randn(2, 3, 8, 8, device='cuda', requires_grad=True)
+        rois = torch.empty((0, 5), device='cuda')
+        offset = None
+        if with_offset:
+            offset = torch.empty((0, 2, 2, 2),
+                                 device='cuda',
+                                 requires_grad=True)
+        out = deform_roi_pool(x, rois, offset, (2, 2), 1.0, 2)
+        assert out.shape == (0, 3, 2, 2)
+        out.sum().backward()
+        assert torch.equal(x.grad, torch.zeros_like(x))
+        if with_offset:
+            assert offset.grad.shape == (0, 2, 2, 2)

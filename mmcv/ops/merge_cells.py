@@ -94,7 +94,7 @@ class BaseMergeCell(nn.Module):
     def _resize(self, x, size):
         if x.shape[-2:] == size:
             return x
-        elif x.shape[-2:] < size:
+        elif x.shape[-2] <= size[-2] or x.shape[-1] <= size[-1]:
             return F.interpolate(x, size=size, mode=self.upsample_mode)
         else:
             if x.shape[-2] % size[-2] != 0 or x.shape[-1] % size[-1] != 0:

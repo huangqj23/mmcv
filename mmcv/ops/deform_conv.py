@@ -122,14 +122,15 @@ def _prepare(input: Tensor, offset: Tensor, weight: Tensor,
     if input is not None and input.dim() != 4:
         raise ValueError(
             f'Expected 4D tensor as input, got {input.dim()}D tensor instead.')
-    cur_im2col_step = min(im2col_step, input.size(0))
-    assert input.size(0) % cur_im2col_step == 0, \
-        'batch size must be divisible by im2col_step'
+    if input.size(0) > 0:
+        cur_im2col_step = min(im2col_step, input.size(0))
+        assert input.size(0) % cur_im2col_step == 0, \
+            'batch size must be divisible by im2col_step'
     # Under AMP "offset" comes from an nn.Conv2d and is cast to float16
-    # while input and weight may stay float32, so the type of offset decides
-    # the precision.
-    input = input.type_as(offset)
-    return input, weight.type_as(input)
+    # while input and weight may stay float32, so the dtype of offset decides
+    # the precision (without silently moving tensors across devices).
+    input = input.to(dtype=offset.dtype)
+    return input, weight.to(dtype=input.dtype)
 
 
 def _op_args(weight, stride, padding, dilation, groups, deform_groups,
@@ -194,6 +195,8 @@ def _register():
 
     torch.library.register_autograd(
         'mmcv::deform_conv_forward', _backward, setup_context=_setup_context)
+    ext_loader.not_differentiable('mmcv::deform_conv_backward_input')
+    ext_loader.not_differentiable('mmcv::deform_conv_backward_parameters')
 
 
 class DeformConv2dFunction(Function):

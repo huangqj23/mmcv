@@ -123,3 +123,47 @@ def test_roialign_float(device, dtype):
 def test_roialign_float64(device):
     _test_roialign_allclose(device=device, dtype=torch.double)
     _test_roialign_gradcheck(device=device, dtype=torch.double)
+
+
+@pytest.mark.parametrize('device', [
+    'cpu',
+    pytest.param(
+        'cuda',
+        marks=pytest.mark.skipif(
+            not IS_CUDA_AVAILABLE, reason='requires CUDA support')),
+])
+def test_roialign_empty_rois(device):
+    from mmcv.ops import roi_align
+    x = torch.randn(2, 3, 8, 8, device=device, requires_grad=True)
+    rois = torch.empty((0, 5), device=device)
+    out = roi_align(x, rois, (2, 2), 1.0, 2)
+    assert out.shape == (0, 3, 2, 2)
+    out.sum().backward()
+    assert torch.equal(x.grad, torch.zeros_like(x))
+
+
+@pytest.mark.parametrize('device', [
+    'cpu',
+    pytest.param(
+        'cuda',
+        marks=pytest.mark.skipif(
+            not IS_CUDA_AVAILABLE, reason='requires CUDA support')),
+])
+def test_roialign_max_edge_values(device):
+    from mmcv.ops import roi_align
+
+    # values below -10000 must not be clamped in max mode
+    x = torch.full((1, 1, 4, 4), -20000., device=device, requires_grad=True)
+    rois = torch.tensor([[0., 0., 0., 4., 4.]], device=device)
+    out = roi_align(x, rois, (2, 2), 1.0, 2, 'max', True)
+    assert torch.allclose(out, torch.full_like(out, -20000.))
+    out.sum().backward()
+    assert torch.isfinite(x.grad).all() and x.grad.sum().item() == 4.0
+
+    # zero-size RoI in max mode with auto sampling_ratio=0 returns 0
+    x2 = torch.ones((1, 1, 4, 4), device=device, requires_grad=True)
+    zero_roi = torch.tensor([[0., 1., 1., 1., 1.]], device=device)
+    out2 = roi_align(x2, zero_roi, (2, 2), 1.0, 0, 'max', True)
+    assert torch.equal(out2, torch.zeros_like(out2))
+    out2.sum().backward()
+    assert torch.equal(x2.grad, torch.zeros_like(x2))

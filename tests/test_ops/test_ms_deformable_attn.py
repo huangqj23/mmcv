@@ -428,3 +428,21 @@ def test_backward_equal_with_pytorch_npu():
                      grad_attn_weight.abs()).max()
     assert max_abs_err_3 < 1e-5
     assert max_rel_err_3 < 1e-4
+
+
+@pytest.mark.skipif(not IS_CUDA_AVAILABLE, reason='requires CUDA support')
+@pytest.mark.parametrize('N, Lq', [(0, 4), (2, 0)])
+def test_msda_cuda_empty_inputs(N, Lq):
+    shapes = torch.tensor([[4, 4], [2, 2]], dtype=torch.long, device='cuda')
+    level_start_index = torch.tensor([0, 16], dtype=torch.long, device='cuda')
+    value = torch.empty((N, 20, 2, 4), device='cuda', requires_grad=True)
+    locs = torch.empty((N, Lq, 2, 2, 2, 2), device='cuda', requires_grad=True)
+    attn = torch.empty((N, Lq, 2, 2, 2), device='cuda', requires_grad=True)
+    out = MultiScaleDeformableAttnFunction.apply(value, shapes,
+                                                 level_start_index, locs, attn,
+                                                 64)
+    assert out.shape == (N, Lq, 8)
+    out.sum().backward()
+    assert value.grad.shape == value.shape
+    assert locs.grad.shape == locs.shape
+    assert attn.grad.shape == attn.shape

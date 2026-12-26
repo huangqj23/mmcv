@@ -79,30 +79,33 @@ void deform_conv_shape_check(at::Tensor input, at::Tensor offset,
                              int kW, int dH, int dW, int padH, int padW,
                              int dilationH, int dilationW, int group,
                              int deformable_group) {
-  TORCH_CHECK(
-      weight.ndimension() == 4,
-      "4D weight tensor (nOutputPlane,nInputPlane,kH,kW) expected, but got: %s",
-      weight.ndimension());
+  TORCH_CHECK(weight.ndimension() == 4,
+              "4D weight tensor (nOutputPlane,nInputPlane,kH,kW) expected, but "
+              "got ",
+              weight.ndimension(), "D");
 
   TORCH_CHECK(weight.is_contiguous(), "weight tensor has to be contiguous");
 
   TORCH_CHECK(kW > 0 && kH > 0,
-              "kernel size should be greater than zero, but got kH: %d kW: %d",
-              kH, kW);
+              "kernel size should be greater than zero, but got kH: ", kH,
+              " kW: ", kW);
 
   TORCH_CHECK((weight.size(2) == kH && weight.size(3) == kW),
-              "kernel size should be consistent with weight, ",
-              "but got kH: %d kW: %d weight.size(2): %d, weight.size(3): %d",
-              kH, kW, weight.size(2), weight.size(3));
+              "kernel size should be consistent with weight, but got kH: ", kH,
+              " kW: ", kW, " weight.size(2): ", weight.size(2),
+              " weight.size(3): ", weight.size(3));
 
   TORCH_CHECK(dW > 0 && dH > 0,
-              "stride should be greater than zero, but got dH: %d dW: %d", dH,
-              dW);
+              "stride should be greater than zero, but got dH: ", dH,
+              " dW: ", dW);
 
-  TORCH_CHECK(
-      dilationW > 0 && dilationH > 0,
-      "dilation should be greater than 0, but got dilationH: %d dilationW: %d",
-      dilationH, dilationW);
+  TORCH_CHECK(dilationW > 0 && dilationH > 0,
+              "dilation should be greater than 0, but got dilationH: ",
+              dilationH, " dilationW: ", dilationW);
+
+  TORCH_CHECK(group > 0 && deformable_group > 0,
+              "group and deformable_group must be > 0, got group: ", group,
+              ", deformable_group: ", deformable_group);
 
   int ndim = input.ndimension();
   int dimf = 0;
@@ -115,8 +118,8 @@ void deform_conv_shape_check(at::Tensor input, at::Tensor offset,
     dimw++;
   }
 
-  TORCH_CHECK(ndim == 3 || ndim == 4,
-              "3D or 4D input tensor expected but got: %s", ndim);
+  TORCH_CHECK(ndim == 3 || ndim == 4, "3D or 4D input tensor expected but got ",
+              ndim, "D");
 
   long nInputPlane = weight.size(1) * group;
   long inputHeight = input.size(dimh);
@@ -127,45 +130,43 @@ void deform_conv_shape_check(at::Tensor input, at::Tensor offset,
   long outputWidth =
       (inputWidth + 2 * padW - (dilationW * (kW - 1) + 1)) / dW + 1;
 
+  TORCH_CHECK(nOutputPlane % group == 0,
+              "output channels must divide group size");
   TORCH_CHECK(nInputPlane % deformable_group == 0,
               "input channels must divide deformable group size");
 
-  if (outputWidth < 1 || outputHeight < 1)
-    AT_ERROR(
-        "Given input size: (%ld x %ld x %ld). "
-        "Calculated output size: (%ld x %ld x %ld). Output size is too small",
-        nInputPlane, inputHeight, inputWidth, nOutputPlane, outputHeight,
-        outputWidth);
+  TORCH_CHECK(outputWidth >= 1 && outputHeight >= 1, "Given input size: (",
+              nInputPlane, " x ", inputHeight, " x ", inputWidth,
+              "). Calculated output size: (", nOutputPlane, " x ", outputHeight,
+              " x ", outputWidth, "). Output size is too small");
 
   TORCH_CHECK(input.size(1) == nInputPlane,
-              "invalid number of input planes, expected: %d, but got: %d",
-              nInputPlane, input.size(1));
+              "invalid number of input planes, expected: ", nInputPlane,
+              ", but got: ", input.size(1));
 
   TORCH_CHECK((inputHeight >= kH && inputWidth >= kW),
               "input image is smaller than kernel");
 
-  TORCH_CHECK(
-      (offset.size(2) == outputHeight && offset.size(3) == outputWidth),
-      "invalid spatial size of offset, expected height: %d width: %d, but "
-      "got height: %d width: %d",
-      outputHeight, outputWidth, offset.size(2), offset.size(3));
+  TORCH_CHECK((offset.size(2) == outputHeight && offset.size(3) == outputWidth),
+              "invalid spatial size of offset, expected height: ", outputHeight,
+              " width: ", outputWidth, ", but got height: ", offset.size(2),
+              " width: ", offset.size(3));
 
   TORCH_CHECK((offset.size(1) == deformable_group * 2 * kH * kW),
-              "invalid number of channels of offset");
+              "invalid number of channels of offset, expected: ",
+              deformable_group * 2 * kH * kW, ", but got: ", offset.size(1));
 
   if (gradOutput != NULL) {
-    TORCH_CHECK(
-        gradOutput->size(dimf) == nOutputPlane,
-        "invalid number of gradOutput planes, expected: %d, but got: %d",
-        nOutputPlane, gradOutput->size(dimf));
+    TORCH_CHECK(gradOutput->size(dimf) == nOutputPlane,
+                "invalid number of gradOutput planes, expected: ", nOutputPlane,
+                ", but got: ", gradOutput->size(dimf));
 
-    TORCH_CHECK(
-        (gradOutput->size(dimh) == outputHeight &&
-         gradOutput->size(dimw) == outputWidth),
-        "invalid size of gradOutput, expected height: %d width: %d , but "
-        "got height: %d width: %d",
-        outputHeight, outputWidth, gradOutput->size(dimh),
-        gradOutput->size(dimw));
+    TORCH_CHECK((gradOutput->size(dimh) == outputHeight &&
+                 gradOutput->size(dimw) == outputWidth),
+                "invalid size of gradOutput, expected height: ", outputHeight,
+                " width: ", outputWidth,
+                ", but got height: ", gradOutput->size(dimh),
+                " width: ", gradOutput->size(dimw));
   }
 }
 
@@ -173,11 +174,10 @@ void deform_conv_shape_check(at::Tensor input, at::Tensor offset,
 // (through views); the registered ops below allocate those outputs.
 static void deform_conv_forward_inplace(Tensor input, Tensor weight,
                                         Tensor offset, Tensor output,
-                                        Tensor columns, Tensor ones, int kW,
-                                        int kH, int dW, int dH, int padW,
-                                        int padH, int dilationW, int dilationH,
-                                        int group, int deformable_group,
-                                        int im2col_step) {
+                                        Tensor columns, int kW, int kH, int dW,
+                                        int dH, int padW, int padH,
+                                        int dilationW, int dilationH, int group,
+                                        int deformable_group, int im2col_step) {
   if (input.device().is_cuda()) {
 #ifdef MMCV_WITH_CUDA
     CHECK_CUDA_INPUT(input);
@@ -185,7 +185,6 @@ static void deform_conv_forward_inplace(Tensor input, Tensor weight,
     CHECK_CUDA_INPUT(weight);
     CHECK_CUDA_INPUT(output);
     CHECK_CUDA_INPUT(columns);
-    CHECK_CUDA_INPUT(ones);
 #else
     AT_ERROR("DeformConv is not compiled with GPU support");
 #endif
@@ -195,7 +194,6 @@ static void deform_conv_forward_inplace(Tensor input, Tensor weight,
     CHECK_CPU_INPUT(weight);
     CHECK_CPU_INPUT(output);
     CHECK_CPU_INPUT(columns);
-    CHECK_CPU_INPUT(ones);
   }
 
   deform_conv_shape_check(input, offset, NULL, weight, kH, kW, dH, dW, padH,
@@ -228,14 +226,9 @@ static void deform_conv_forward_inplace(Tensor input, Tensor weight,
 
   output = output.view({batchSize / im2col_step, im2col_step, nOutputPlane,
                         outputHeight, outputWidth});
-  columns = at::zeros(
+  columns = at::empty(
       {nInputPlane * kW * kH, im2col_step * outputHeight * outputWidth},
       input.options());
-
-  if (ones.ndimension() != 2 ||
-      ones.size(0) * ones.size(1) < outputHeight * outputWidth) {
-    ones = at::ones({outputHeight, outputWidth}, input.options());
-  }
 
   input = input.view({batchSize / im2col_step, im2col_step, nInputPlane,
                       inputHeight, inputWidth});
@@ -243,7 +236,7 @@ static void deform_conv_forward_inplace(Tensor input, Tensor weight,
       offset.view({batchSize / im2col_step, im2col_step,
                    deformable_group * 2 * kH * kW, outputHeight, outputWidth});
 
-  Tensor output_buffer = at::zeros({batchSize / im2col_step, nOutputPlane,
+  Tensor output_buffer = at::empty({batchSize / im2col_step, nOutputPlane,
                                     im2col_step * outputHeight, outputWidth},
                                    output.options());
 
@@ -261,10 +254,10 @@ static void deform_conv_forward_inplace(Tensor input, Tensor weight,
                           weight.size(2), weight.size(3)});
 
     for (int g = 0; g < group; g++) {
-      output_buffer[elt][g] = output_buffer[elt][g]
-                                  .flatten(1)
-                                  .addmm_(weight[g].flatten(1), columns[g])
-                                  .view_as(output_buffer[elt][g]);
+      // beta = 0: the buffer is not initialized
+      output_buffer[elt][g]
+          .view({nOutputPlane / group, -1})
+          .addmm_(weight[g].flatten(1), columns[g], /*beta=*/0);
     }
     columns =
         columns.view({columns.size(0) * columns.size(1), columns.size(2)});
@@ -347,9 +340,9 @@ static void deform_conv_backward_input_inplace(
   long outputHeight =
       (inputHeight + 2 * padH - (dilationH * (kH - 1) + 1)) / dH + 1;
 
-  TORCH_CHECK((offset.size(0) == batchSize), 3, "invalid batch size of offset");
+  TORCH_CHECK((offset.size(0) == batchSize), "invalid batch size of offset");
   gradInput = gradInput.view({batchSize, nInputPlane, inputHeight, inputWidth});
-  columns = at::zeros(
+  columns = at::empty(
       {nInputPlane * kW * kH, im2col_step * outputHeight * outputWidth},
       input.options());
 
@@ -379,8 +372,8 @@ static void deform_conv_backward_input_inplace(
          gradOutput.size(2), gradOutput.size(3), gradOutput.size(4)});
 
     for (int g = 0; g < group; g++) {
-      columns[g] = columns[g].addmm_(weight[g].flatten(1).transpose(0, 1),
-                                     gradOutput[elt][g].flatten(1), 0.0f, 1.0f);
+      columns[g].addmm_(weight[g].flatten(1).transpose(0, 1),
+                        gradOutput[elt][g].flatten(1), 0.0f, 1.0f);
     }
 
     columns =
@@ -426,9 +419,9 @@ static void deform_conv_backward_input_inplace(
 
 static void deform_conv_backward_parameters_inplace(
     Tensor input, Tensor offset, Tensor gradOutput, Tensor gradWeight,
-    Tensor columns, Tensor ones, int kW, int kH, int dW, int dH, int padW,
-    int padH, int dilationW, int dilationH, int group, int deformable_group,
-    float scale, int im2col_step) {
+    Tensor columns, int kW, int kH, int dW, int dH, int padW, int padH,
+    int dilationW, int dilationH, int group, int deformable_group, float scale,
+    int im2col_step) {
   if (input.device().is_cuda()) {
 #ifdef MMCV_WITH_CUDA
     CHECK_CUDA_INPUT(input);
@@ -436,7 +429,6 @@ static void deform_conv_backward_parameters_inplace(
     CHECK_CUDA_INPUT(gradOutput);
     CHECK_CUDA_INPUT(gradWeight);
     CHECK_CUDA_INPUT(columns);
-    CHECK_CUDA_INPUT(ones);
 #else
     AT_ERROR("DeformConv is not compiled with GPU support");
 #endif
@@ -446,7 +438,6 @@ static void deform_conv_backward_parameters_inplace(
     CHECK_CPU_INPUT(gradOutput);
     CHECK_CPU_INPUT(gradWeight);
     CHECK_CPU_INPUT(columns);
-    CHECK_CPU_INPUT(ones);
   }
 
   deform_conv_shape_check(input, offset, &gradOutput, gradWeight, kH, kW, dH,
@@ -479,7 +470,7 @@ static void deform_conv_backward_parameters_inplace(
 
   TORCH_CHECK((offset.size(0) == batchSize), "invalid batch size of offset");
 
-  columns = at::zeros(
+  columns = at::empty(
       {nInputPlane * kW * kH, im2col_step * outputHeight * outputWidth},
       input.options());
 
@@ -487,15 +478,9 @@ static void deform_conv_backward_parameters_inplace(
                                 nOutputPlane, outputHeight, outputWidth});
   gradOutput.transpose_(1, 2);
 
-  Tensor gradOutputBuffer = at::zeros_like(gradOutput);
-  gradOutputBuffer =
-      gradOutputBuffer.view({batchSize / im2col_step, nOutputPlane, im2col_step,
-                             outputHeight, outputWidth});
-  gradOutputBuffer = gradOutputBuffer.contiguous();
-  gradOutputBuffer.copy_(gradOutput);
-  gradOutputBuffer =
-      gradOutputBuffer.view({batchSize / im2col_step, nOutputPlane,
-                             im2col_step * outputHeight, outputWidth});
+  Tensor gradOutputBuffer =
+      gradOutput.contiguous().view({batchSize / im2col_step, nOutputPlane,
+                                    im2col_step * outputHeight, outputWidth});
 
   gradOutput.transpose_(1, 2);
   gradOutput =
@@ -554,6 +539,7 @@ static int64_t deform_conv_im2col_step(const Tensor &input,
                                        int64_t im2col_step) {
   TORCH_CHECK(input.dim() == 4, "deform_conv: expected a 4D input, got ",
               input.dim(), "D");
+  if (input.size(0) == 0) return 0;
   const int64_t step = std::min(im2col_step, input.size(0));
   TORCH_CHECK(step > 0 && input.size(0) % step == 0,
               "deform_conv: batch size must be divisible by im2col_step");
@@ -565,6 +551,8 @@ Tensor deform_conv_forward(const Tensor &input_, const Tensor &weight_,
                            int64_t dW, int64_t dH, int64_t padW, int64_t padH,
                            int64_t dilationW, int64_t dilationH, int64_t group,
                            int64_t deformable_group, int64_t im2col_step) {
+  CHECK_SAME_DEVICE(input_, weight_);
+  CHECK_SAME_DEVICE(input_, offset_);
   const int64_t step = deform_conv_im2col_step(input_, im2col_step);
   at::DeviceGuard guard(input_.device());
   const Tensor input = input_.contiguous(), weight = weight_.contiguous(),
@@ -577,11 +565,16 @@ Tensor deform_conv_forward(const Tensor &input_, const Tensor &weight_,
               "deform_conv: the input is too small for the kernel");
   Tensor output =
       at::empty({input.size(0), weight.size(0), out_h, out_w}, input.options());
-  deform_conv_forward_inplace(input, weight, offset, output,
-                              at::empty({0}, input.options()),
-                              at::empty({0}, input.options()), kW, kH, dW, dH,
-                              padW, padH, dilationW, dilationH, group,
-                              deformable_group, step);
+  if (input.size(0) == 0) {
+    deform_conv_shape_check(input, offset, NULL, weight, kH, kW, dH, dW, padH,
+                            padW, dilationH, dilationW, group,
+                            deformable_group);
+    TORCH_CHECK(offset.size(0) == 0, "invalid batch size of offset");
+    return output;
+  }
+  deform_conv_forward_inplace(
+      input, weight, offset, output, at::empty({0}, input.options()), kW, kH,
+      dW, dH, padW, padH, dilationW, dilationH, group, deformable_group, step);
   return output;
 }
 
@@ -590,6 +583,9 @@ std::tuple<Tensor, Tensor> deform_conv_backward_input(
     const Tensor &weight_, int64_t kW, int64_t kH, int64_t dW, int64_t dH,
     int64_t padW, int64_t padH, int64_t dilationW, int64_t dilationH,
     int64_t group, int64_t deformable_group, int64_t im2col_step) {
+  CHECK_SAME_DEVICE(input_, offset_);
+  CHECK_SAME_DEVICE(input_, grad_output_);
+  CHECK_SAME_DEVICE(input_, weight_);
   const int64_t step = deform_conv_im2col_step(input_, im2col_step);
   at::DeviceGuard guard(input_.device());
   const Tensor input = input_.contiguous(), offset = offset_.contiguous(),
@@ -597,6 +593,7 @@ std::tuple<Tensor, Tensor> deform_conv_backward_input(
                weight = weight_.contiguous();
   Tensor grad_input = at::zeros_like(input);
   Tensor grad_offset = at::zeros_like(offset);
+  if (input.size(0) == 0) return {grad_input, grad_offset};
   deform_conv_backward_input_inplace(
       input, offset, grad_output, grad_input, grad_offset, weight,
       at::empty({0}, input.options()), kW, kH, dW, dH, padW, padH, dilationW,
@@ -610,15 +607,19 @@ Tensor deform_conv_backward_parameters(
     int64_t padW, int64_t padH, int64_t dilationW, int64_t dilationH,
     int64_t group, int64_t deformable_group, double scale,
     int64_t im2col_step) {
+  CHECK_SAME_DEVICE(input_, offset_);
+  CHECK_SAME_DEVICE(input_, grad_output_);
+  CHECK_SAME_DEVICE(input_, weight);
   const int64_t step = deform_conv_im2col_step(input_, im2col_step);
   at::DeviceGuard guard(input_.device());
   const Tensor input = input_.contiguous(), offset = offset_.contiguous(),
                grad_output = grad_output_.contiguous();
   Tensor grad_weight = at::zeros_like(weight, at::MemoryFormat::Contiguous);
+  if (input.size(0) == 0) return grad_weight;
   deform_conv_backward_parameters_inplace(
       input, offset, grad_output, grad_weight, at::empty({0}, input.options()),
-      at::empty({0}, input.options()), kW, kH, dW, dH, padW, padH, dilationW,
-      dilationH, group, deformable_group, scale, step);
+      kW, kH, dW, dH, padW, padH, dilationW, dilationH, group, deformable_group,
+      scale, step);
   return grad_weight;
 }
 

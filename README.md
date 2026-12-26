@@ -39,6 +39,37 @@ English | [简体中文](README_zh-CN.md)
 
 </div>
 
+## The nv branch
+
+This branch is a slimmed-down mmcv 2.2 for **NVIDIA GPUs and CPU only**. The rest of this page describes upstream mmcv; for this branch the following applies instead.
+
+- **Requirements**: Python 3.10+, torch 2.6 or newer, `mmengine>=0.8`. For torch 2.6 (CUDA 12.4), 2.8 (CUDA 12.8) and 2.15 (CUDA 13.2), CI compiles the CUDA ops and runs the tests on CPU. There is no support for MLU, NPU, MPS or ROCm.
+- **mmengine**: the released version works. Under torch 2.6+ it can fail to load checkpoints that hold more than tensors, because `torch.load` now defaults to `weights_only=True`; [this fork](https://github.com/huangqj23/mmengine/tree/industrial) handles them.
+- **Build from source**, in an environment that already has torch:
+
+  ```bash
+  git clone -b nv https://github.com/huangqj23/mmcv.git && cd mmcv
+  pip install setuptools wheel ninja psutil
+  pip install -v --no-build-isolation .
+  ```
+
+  The CUDA ops are compiled when torch sees a GPU. This takes an `nvcc` with the same CUDA major version as torch. The environment variables of the build:
+
+  | Variable               | Effect                                                                    |
+  | ---------------------- | ------------------------------------------------------------------------- |
+  | `FORCE_CUDA=1`         | compile the CUDA ops on a machine without a GPU (CI, image builds)        |
+  | `MMCV_WITH_OPS=0`      | build `mmcv-lite`, without any compiled op                                |
+  | `TORCH_CUDA_ARCH_LIST` | GPU architectures to compile for, e.g. `7.5;8.9`                          |
+  | `MAX_JOBS`             | parallel compiler processes; lower it if the build runs out of memory     |
+  | `MMCV_LOCAL_VERSION`   | suffix of the version, to tell wheels for different torch versions apart  |
+
+- **Wheels**: CI attaches them to a [release](https://github.com/huangqj23/mmcv/releases) when a tag such as `v2.2.0-nv.1` is pushed, one per torch / CUDA version, each for every Python 3.10+. To install from an existing release:
+
+  ```bash
+  pip install mmcv==2.2.0+nv.1.cu124.torch2.6 \
+      -f https://github.com/huangqj23/mmcv/releases/expanded_assets/v2.2.0-nv.1
+  ```
+
 ## Highlights
 
 The OpenMMLab team released a new generation of training engine [MMEngine](https://github.com/open-mmlab/mmengine) at the World Artificial Intelligence Conference on September 1, 2022. It is a foundational library for training deep learning models. Compared with MMCV, it provides a universal and powerful runner, an open architecture with a more unified interface, and a more customizable training process.

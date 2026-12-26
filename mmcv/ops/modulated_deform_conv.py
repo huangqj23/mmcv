@@ -21,13 +21,13 @@ def _prepare(input, offset, mask, weight, bias):
         raise ValueError(
             f'Expected 4D tensor as input, got {input.dim()}D tensor instead.')
     # Under AMP "offset" comes from an nn.Conv2d and is cast to float16
-    # while the rest may stay float32, so the type of offset decides the
-    # precision.
-    input = input.type_as(offset)
-    weight = weight.type_as(input)
+    # while the rest may stay float32, so the dtype of offset decides the
+    # precision (without silently moving tensors across devices).
+    input = input.to(dtype=offset.dtype)
+    weight = weight.to(dtype=input.dtype)
     if bias is not None:
-        bias = bias.type_as(input)
-    return input, mask.type_as(input), weight, bias
+        bias = bias.to(dtype=input.dtype)
+    return input, mask.to(dtype=input.dtype), weight, bias
 
 
 def _op_args(weight, stride, padding, dilation, groups, deform_groups):
@@ -92,6 +92,7 @@ def _register():
         'mmcv::modulated_deform_conv_forward',
         _backward,
         setup_context=_setup_context)
+    ext_loader.not_differentiable('mmcv::modulated_deform_conv_backward')
 
 
 class ModulatedDeformConv2dFunction(Function):

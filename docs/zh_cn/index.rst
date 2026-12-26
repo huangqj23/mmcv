@@ -10,6 +10,7 @@
    get_started/introduction.md
    get_started/installation.md
    get_started/build.md
+   get_started/tutorial.md
    get_started/article.md
    get_started/api_reference.md
 

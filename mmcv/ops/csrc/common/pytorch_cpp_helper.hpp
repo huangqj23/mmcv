@@ -19,6 +19,16 @@ using namespace at;
 #define CHECK_CPU_INPUT(x) \
   CHECK_CPU(x);            \
   CHECK_CONTIGUOUS(x)
+#define CHECK_SAME_DEVICE(a, b)                                         \
+  TORCH_CHECK((a).device() == (b).device(),                             \
+              #a " and " #b " must be on the same device, but got ",    \
+              (a).device(), " and ", (b).device())
+#define CHECK_SAME_DEVICE_OPT(a, b) \
+  do {                              \
+    if ((b).has_value()) {          \
+      CHECK_SAME_DEVICE(a, *(b));   \
+    }                               \
+  } while (0)
 
 // Each op is defined with TORCH_LIBRARY_FRAGMENT(mmcv, m) in the file of its
 // entry function, and the dispatcher picks the CPU or CUDA kernel. An entry

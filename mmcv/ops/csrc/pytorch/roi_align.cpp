@@ -32,6 +32,7 @@ std::tuple<Tensor, Tensor, Tensor> roi_align_forward(
     int64_t pool_mode, bool aligned) {
   TORCH_CHECK(rois_.dim() == 2 && rois_.size(1) == 5,
               "roi_align: rois must be (idx, x1, y1, x2, y2)");
+  CHECK_SAME_DEVICE(input_, rois_);
   at::DeviceGuard guard(input_.device());
   const Tensor input = input_.contiguous(), rois = rois_.contiguous();
   Tensor output = at::zeros(
@@ -41,6 +42,7 @@ std::tuple<Tensor, Tensor, Tensor> roi_align_forward(
                                    : at::zeros({0}, input.options());
   Tensor argmax_x = pool_mode == 0 ? at::zeros_like(output)
                                    : at::zeros({0}, input.options());
+  if (output.numel() == 0) return {output, argmax_y, argmax_x};
   if (input.is_cuda()) {
     MMCV_CUDA_ONLY(ROIAlignForwardCUDAKernelLauncher(
                        input, rois, output, argmax_y, argmax_x, aligned_height,
@@ -60,10 +62,16 @@ Tensor roi_align_backward(const Tensor &grad_output_, const Tensor &rois_,
                           int64_t aligned_width, double spatial_scale,
                           int64_t sampling_ratio, int64_t pool_mode,
                           bool aligned) {
+  CHECK_SAME_DEVICE(grad_output_, rois_);
+  if (pool_mode == 0) {
+    CHECK_SAME_DEVICE(grad_output_, argmax_y);
+    CHECK_SAME_DEVICE(grad_output_, argmax_x);
+  }
   at::DeviceGuard guard(grad_output_.device());
   const Tensor grad_output = grad_output_.contiguous(),
                rois = rois_.contiguous();
   Tensor grad_input = at::zeros(input_shape, grad_output.options());
+  if (grad_output.numel() == 0) return grad_input;
   if (grad_output.is_cuda()) {
     MMCV_CUDA_ONLY(ROIAlignBackwardCUDAKernelLauncher(
                        grad_output, rois, argmax_y.contiguous(),

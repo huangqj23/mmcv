@@ -2,34 +2,44 @@
 #ifndef SIGMOID_FOCAL_LOSS_CUDA_KERNEL_CUH
 #define SIGMOID_FOCAL_LOSS_CUDA_KERNEL_CUH
 
+#include <float.h>
+#include <type_traits>
+
 #include "pytorch_cuda_helper.hpp"
 
 template <typename T>
 __global__ void sigmoid_focal_loss_forward_cuda_kernel(
     const int nthreads, const T* input, const int64_t* target, const T* weight,
     T* output, const T gamma, const T alpha, const int num_classes) {
+  using acc_t =
+      typename std::conditional<std::is_same<T, double>::value, double,
+                                float>::type;
+  const acc_t g = static_cast<acc_t>(gamma);
+  const acc_t a = static_cast<acc_t>(alpha);
+  const acc_t eps = static_cast<acc_t>(FLT_MIN);
   CUDA_1D_KERNEL_LOOP(index, nthreads) {
     int n = index / num_classes;
     int c = index % num_classes;
-
     int64_t t = target[n];
-    T flag_p = (t == c);
-    T flag_n = (t != c);
 
-    // p = sigmoid(x) = 1. / 1. + expf(-x)
-    T p = (T)1. / ((T)1. + expf(-input[index]));
+    acc_t x = static_cast<acc_t>(input[index]);
+    acc_t p = acc_t(1) / (acc_t(1) + exp(-x));
 
-    // (1 - p)**gamma * log(p)
-    T term_p = pow(((T)1. - p), gamma) * log(max(p, (T)FLT_MIN));
-    // p**gamma * log(1 - p)
-    T term_n = pow(p, gamma) * log(max((T)1. - p, (T)FLT_MIN));
-
-    output[index] = (T)0.;
-    output[index] += -flag_p * alpha * term_p;
-    output[index] += -flag_n * ((T)1. - alpha) * term_n;
-    if (weight != NULL) {
-      output[index] *= weight[t];
+    // Branch on t == c so an underflowed p (or 1 - p) on the inactive branch
+    // cannot produce 0 * (-inf) = NaN.
+    acc_t val;
+    if (t == c) {
+      acc_t p_safe = p > eps ? p : eps;
+      val = -a * pow(acc_t(1) - p, g) * log(p_safe);
+    } else {
+      acc_t q = acc_t(1) - p;
+      acc_t q_safe = q > eps ? q : eps;
+      val = -(acc_t(1) - a) * pow(p, g) * log(q_safe);
     }
+    if (weight != NULL) {
+      val *= static_cast<acc_t>(weight[t]);
+    }
+    output[index] = static_cast<T>(val);
   }
 }
 
@@ -37,30 +47,36 @@ template <typename T>
 __global__ void sigmoid_focal_loss_backward_cuda_kernel(
     const int nthreads, const T* input, const int64_t* target, const T* weight,
     T* grad_input, const T gamma, const T alpha, const int num_classes) {
+  using acc_t =
+      typename std::conditional<std::is_same<T, double>::value, double,
+                                float>::type;
+  const acc_t g = static_cast<acc_t>(gamma);
+  const acc_t a = static_cast<acc_t>(alpha);
+  const acc_t eps = static_cast<acc_t>(FLT_MIN);
   CUDA_1D_KERNEL_LOOP(index, nthreads) {
     int n = index / num_classes;
     int c = index % num_classes;
-
     int64_t t = target[n];
-    T flag_p = (t == c);
-    T flag_n = (t != c);
 
-    // p = sigmoid(x) = 1. / 1. + expf(-x)
-    T p = (T)1. / ((T)1. + exp(-input[index]));
+    acc_t x = static_cast<acc_t>(input[index]);
+    acc_t p = acc_t(1) / (acc_t(1) + exp(-x));
 
-    // (1 - p)**gamma * (1 - p - gamma*p*log(p))
-    T term_p = pow(((T)1. - p), gamma) *
-               ((T)1. - p - (gamma * p * log(max(p, (T)FLT_MIN))));
-    // p**gamma * (gamma * (1 - p) * log(1 - p) - p)
-    T term_n = pow(p, gamma) *
-               (gamma * ((T)1. - p) * log(max((T)1. - p, (T)FLT_MIN)) - p);
-
-    grad_input[index] = (T)0.;
-    grad_input[index] += -flag_p * alpha * term_p;
-    grad_input[index] += -flag_n * ((T)1. - alpha) * term_n;
-    if (weight != NULL) {
-      grad_input[index] *= weight[t];
+    acc_t val;
+    if (t == c) {
+      acc_t p_safe = p > eps ? p : eps;
+      acc_t term_p =
+          pow(acc_t(1) - p, g) * (acc_t(1) - p - (g * p * log(p_safe)));
+      val = -a * term_p;
+    } else {
+      acc_t q = acc_t(1) - p;
+      acc_t q_safe = q > eps ? q : eps;
+      acc_t term_n = pow(p, g) * (g * q * log(q_safe) - p);
+      val = -(acc_t(1) - a) * term_n;
     }
+    if (weight != NULL) {
+      val *= static_cast<acc_t>(weight[t]);
+    }
+    grad_input[index] = static_cast<T>(val);
   }
 }
 

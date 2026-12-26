@@ -129,7 +129,7 @@ __global__ void deform_roi_pool_backward_cuda_kernel(
     }
 
     // We do average (integral) pooling inside a bin
-    const T count = roi_bin_grid_h * roi_bin_grid_w;  // e.g. = 4
+    const T count = max(roi_bin_grid_h * roi_bin_grid_w, 1);  // e.g. = 4
     const T grad_output_this_bin = grad_output[index] / count;
 
     for (int iy = 0; iy < roi_bin_grid_h; iy++) {

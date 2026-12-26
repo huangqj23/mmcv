@@ -55,7 +55,8 @@ __global__ void roi_align_forward_cuda_kernel(
 
     if (pool_mode == 0) {
       // We do max pooling inside a bin
-      T maxval = -FLT_MAX;
+      T maxval = 0.;
+      bool max_flag = false;
       T maxidx_y = -1.f, maxidx_x = -1.f;
       for (int iy = 0; iy < roi_bin_grid_h; iy++) {
         const T y = roi_start_h + ph * bin_size_h +
@@ -67,10 +68,11 @@ __global__ void roi_align_forward_cuda_kernel(
                           static_cast<T>(roi_bin_grid_w);
           T val =
               bilinear_interpolate(offset_input, height, width, y, x, index);
-          if (val > maxval) {
+          if (!max_flag || val > maxval) {
             maxval = val;
             maxidx_y = y;
             maxidx_x = x;
+            max_flag = true;
           }
         }
       }
@@ -169,7 +171,7 @@ __global__ void roi_align_backward_cuda_kernel(
               : static_cast<int>(ceilf(roi_width / pooled_width));
 
       // We do average (integral) pooling inside a bin
-      const T count = roi_bin_grid_h * roi_bin_grid_w;  // e.g. = 4
+      const T count = max(roi_bin_grid_h * roi_bin_grid_w, 1);  // e.g. = 4
 
       for (int iy = 0; iy < roi_bin_grid_h; iy++) {
         const T y = roi_start_h + ph * bin_size_h +

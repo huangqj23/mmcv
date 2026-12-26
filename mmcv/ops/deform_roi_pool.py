@@ -59,6 +59,7 @@ def _register():
         'mmcv::deform_roi_pool_forward',
         _backward,
         setup_context=_setup_context)
+    ext_loader.not_differentiable('mmcv::deform_roi_pool_backward')
 
 
 class DeformRoIPoolFunction(Function):

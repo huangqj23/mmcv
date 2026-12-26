@@ -1,5 +1,9 @@
 ## 从源码编译 MMCV
 
+:::{note}
+nv 分支只支持 NVIDIA GPU 和 CPU，编译方法见 README 的“nv 分支说明”。下文关于 ROCm、MLU、NPU 等设备以及 `mmcv-full` 的内容不适用于该分支。
+:::
+
 ### 编译 mmcv
 
 在编译 mmcv 之前，请确保 PyTorch 已经成功安装在环境中，可以参考 [PyTorch 官方安装文档](https://pytorch.org/get-started/locally/#start-locally)。可使用以下命令验证

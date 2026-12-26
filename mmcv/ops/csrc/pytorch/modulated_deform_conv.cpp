@@ -82,8 +82,8 @@ static void modulated_deformable_col2im_coord_impl(
 // The two *_fallthrough functions write into the output tensors they are
 // given; the registered ops at the end of the file allocate those outputs.
 static void modulated_deform_conv_forward_fallthrough(
-    Tensor input, Tensor weight, Tensor bias, Tensor ones, Tensor offset,
-    Tensor mask, Tensor output, Tensor columns, int kernel_h, int kernel_w,
+    Tensor input, Tensor weight, Tensor bias, Tensor offset, Tensor mask,
+    Tensor output, Tensor columns, int kernel_h, int kernel_w,
     const int stride_h, const int stride_w, const int pad_h, const int pad_w,
     const int dilation_h, const int dilation_w, const int group,
     const int deformable_group, const bool with_bias) {
@@ -99,33 +99,25 @@ static void modulated_deform_conv_forward_fallthrough(
   const int kernel_h_ = weight.size(2);
   const int kernel_w_ = weight.size(3);
 
-  if (kernel_h_ != kernel_h || kernel_w_ != kernel_w)
-    AT_ERROR("Input shape and kernel shape won't match: (%d x %d vs %d x %d).",
-             kernel_h_, kernel_w, kernel_h_, kernel_w_);
-  if (channels != channels_kernel * group)
-    AT_ERROR("Input shape and kernel channels won't match: (%d vs %d).",
-             channels, channels_kernel * group);
+  TORCH_CHECK(kernel_h_ == kernel_h && kernel_w_ == kernel_w,
+              "Input shape and kernel shape won't match: (", kernel_h, " x ",
+              kernel_w, " vs ", kernel_h_, " x ", kernel_w_, ").");
+  TORCH_CHECK(channels == channels_kernel * group,
+              "Input shape and kernel channels won't match: (", channels,
+              " vs ", channels_kernel * group, ").");
 
   const int height_out =
       (height + 2 * pad_h - (dilation_h * (kernel_h - 1) + 1)) / stride_h + 1;
   const int width_out =
       (width + 2 * pad_w - (dilation_w * (kernel_w - 1) + 1)) / stride_w + 1;
 
-  if (ones.ndimension() != 2 ||
-      ones.size(0) * ones.size(1) < height_out * width_out) {
-    // Resize plane and fill with ones...
-    ones = at::ones({height_out, width_out}, input.options());
-  }
-
-  // resize output
-  output = output.view({batch, channels_out, height_out, width_out}).zero_();
   // resize temporary columns
   columns =
-      at::zeros({channels * kernel_h * kernel_w, 1 * height_out * width_out},
+      at::empty({channels * kernel_h * kernel_w, 1 * height_out * width_out},
                 input.options());
 
-  output = output.view({output.size(0), group, output.size(1) / group,
-                        output.size(2), output.size(3)});
+  output =
+      output.view({batch, group, channels_out / group, height_out, width_out});
 
   for (int b = 0; b < batch; b++) {
     modulated_deformable_im2col_impl(
@@ -139,10 +131,10 @@ static void modulated_deform_conv_forward_fallthrough(
     columns = columns.view({group, columns.size(0) / group, columns.size(1)});
 
     for (int g = 0; g < group; g++) {
-      output[b][g] = output[b][g]
-                         .flatten(1)
-                         .addmm_(weight[g].flatten(1), columns[g])
-                         .view_as(output[b][g]);
+      // beta = 0: the output is not initialized
+      output[b][g]
+          .view({channels_out / group, -1})
+          .addmm_(weight[g].flatten(1), columns[g], /*beta=*/0);
     }
 
     weight = weight.view({weight.size(0) * weight.size(1), weight.size(2),
@@ -176,12 +168,12 @@ static void modulated_deform_conv_backward_fallthrough(
   const int channels_kernel = weight.size(1);
   const int kernel_h_ = weight.size(2);
   const int kernel_w_ = weight.size(3);
-  if (kernel_h_ != kernel_h || kernel_w_ != kernel_w)
-    AT_ERROR("Input shape and kernel shape won't match: (%d x %d vs %d x %d).",
-             kernel_h_, kernel_w, kernel_h_, kernel_w_);
-  if (channels != channels_kernel * group)
-    AT_ERROR("Input shape and kernel channels won't match: (%d vs %d).",
-             channels, channels_kernel * group);
+  TORCH_CHECK(kernel_h_ == kernel_h && kernel_w_ == kernel_w,
+              "Input shape and kernel shape won't match: (", kernel_h, " x ",
+              kernel_w, " vs ", kernel_h_, " x ", kernel_w_, ").");
+  TORCH_CHECK(channels == channels_kernel * group,
+              "Input shape and kernel channels won't match: (", channels,
+              " vs ", channels_kernel * group, ").");
 
   const int height_out =
       (height + 2 * pad_h - (dilation_h * (kernel_h - 1) + 1)) / stride_h + 1;
@@ -195,7 +187,7 @@ static void modulated_deform_conv_backward_fallthrough(
   }
 
   grad_input = grad_input.view({batch, channels, height, width});
-  columns = at::zeros({channels * kernel_h * kernel_w, height_out * width_out},
+  columns = at::empty({channels * kernel_h * kernel_w, height_out * width_out},
                       input.options());
 
   grad_output =
@@ -272,14 +264,103 @@ static void modulated_deform_conv_backward_fallthrough(
                                   grad_output.size(4)});
 }
 
+static void modulated_deform_conv_shape_check(
+    const Tensor &input, const Tensor &weight, const Tensor &offset,
+    const Tensor &mask, const std::optional<Tensor> &bias,
+    const Tensor *grad_output, int64_t kernel_h, int64_t kernel_w,
+    int64_t stride_h, int64_t stride_w, int64_t pad_h, int64_t pad_w,
+    int64_t dilation_h, int64_t dilation_w, int64_t group,
+    int64_t deformable_group) {
+  TORCH_CHECK(input.dim() == 4, "modulated_deform_conv: expected a 4D input, ",
+              "got ", input.dim(), "D");
+  TORCH_CHECK(weight.dim() == 4,
+              "modulated_deform_conv: expected a 4D weight, got ", weight.dim(),
+              "D");
+  TORCH_CHECK(offset.dim() == 4,
+              "modulated_deform_conv: expected a 4D offset, got ", offset.dim(),
+              "D");
+  TORCH_CHECK(mask.dim() == 4,
+              "modulated_deform_conv: expected a 4D mask, got ", mask.dim(),
+              "D");
+  TORCH_CHECK(kernel_h > 0 && kernel_w > 0,
+              "modulated_deform_conv: kernel size must be > 0, got ", kernel_h,
+              " x ", kernel_w);
+  TORCH_CHECK(stride_h > 0 && stride_w > 0,
+              "modulated_deform_conv: stride must be > 0, got ", stride_h,
+              " x ", stride_w);
+  TORCH_CHECK(dilation_h > 0 && dilation_w > 0,
+              "modulated_deform_conv: dilation must be > 0, got ", dilation_h,
+              " x ", dilation_w);
+  TORCH_CHECK(group > 0 && deformable_group > 0,
+              "modulated_deform_conv: group and deformable_group must be > 0");
+  TORCH_CHECK(weight.size(2) == kernel_h && weight.size(3) == kernel_w,
+              "Input shape and kernel shape won't match: (", kernel_h, " x ",
+              kernel_w, " vs ", weight.size(2), " x ", weight.size(3), ").");
+  const int64_t batch = input.size(0);
+  const int64_t channels = input.size(1);
+  const int64_t channels_out = weight.size(0);
+  TORCH_CHECK(channels == weight.size(1) * group,
+              "Input shape and kernel channels won't match: (", channels,
+              " vs ", weight.size(1) * group, ").");
+  TORCH_CHECK(channels_out % group == 0,
+              "modulated_deform_conv: out_channels (", channels_out,
+              ") must be divisible by group (", group, ")");
+  TORCH_CHECK(channels % deformable_group == 0,
+              "modulated_deform_conv: in_channels (", channels,
+              ") must be divisible by deformable_group (", deformable_group,
+              ")");
+  const int64_t out_h =
+      (input.size(2) + 2 * pad_h - (dilation_h * (kernel_h - 1) + 1)) /
+          stride_h +
+      1;
+  const int64_t out_w =
+      (input.size(3) + 2 * pad_w - (dilation_w * (kernel_w - 1) + 1)) /
+          stride_w +
+      1;
+  TORCH_CHECK(out_h > 0 && out_w > 0,
+              "modulated_deform_conv: the input is too small for the kernel");
+  const int64_t expected_offset_c = deformable_group * 2 * kernel_h * kernel_w;
+  TORCH_CHECK(offset.size(0) == batch && offset.size(1) == expected_offset_c &&
+                  offset.size(2) == out_h && offset.size(3) == out_w,
+              "modulated_deform_conv: invalid offset shape ", offset.sizes(),
+              ", expected (", batch, ", ", expected_offset_c, ", ", out_h, ", ",
+              out_w, ")");
+  const int64_t expected_mask_c = deformable_group * kernel_h * kernel_w;
+  TORCH_CHECK(mask.size(0) == batch && mask.size(1) == expected_mask_c &&
+                  mask.size(2) == out_h && mask.size(3) == out_w,
+              "modulated_deform_conv: invalid mask shape ", mask.sizes(),
+              ", expected (", batch, ", ", expected_mask_c, ", ", out_h, ", ",
+              out_w, ")");
+  if (bias.has_value()) {
+    TORCH_CHECK(bias->dim() == 1 && bias->size(0) == channels_out,
+                "modulated_deform_conv: invalid bias shape ", bias->sizes(),
+                ", expected (", channels_out, ",)");
+  }
+  if (grad_output != nullptr) {
+    TORCH_CHECK(grad_output->dim() == 4 && grad_output->size(0) == batch &&
+                    grad_output->size(1) == channels_out &&
+                    grad_output->size(2) == out_h &&
+                    grad_output->size(3) == out_w,
+                "modulated_deform_conv: invalid grad_output shape ",
+                grad_output->sizes(), ", expected (", batch, ", ", channels_out,
+                ", ", out_h, ", ", out_w, ")");
+  }
+}
+
 Tensor modulated_deform_conv_forward(
     const Tensor &input_, const Tensor &weight_,
     const std::optional<Tensor> &bias_, const Tensor &offset_,
     const Tensor &mask_, int64_t kernel_h, int64_t kernel_w, int64_t stride_h,
     int64_t stride_w, int64_t pad_h, int64_t pad_w, int64_t dilation_h,
     int64_t dilation_w, int64_t group, int64_t deformable_group) {
-  TORCH_CHECK(input_.dim() == 4, "modulated_deform_conv: expected a 4D input, ",
-              "got ", input_.dim(), "D");
+  CHECK_SAME_DEVICE(input_, weight_);
+  CHECK_SAME_DEVICE(input_, offset_);
+  CHECK_SAME_DEVICE(input_, mask_);
+  CHECK_SAME_DEVICE_OPT(input_, bias_);
+  modulated_deform_conv_shape_check(
+      input_, weight_, offset_, mask_, bias_, nullptr, kernel_h, kernel_w,
+      stride_h, stride_w, pad_h, pad_w, dilation_h, dilation_w, group,
+      deformable_group);
   at::DeviceGuard guard(input_.device());
   const Tensor input = input_.contiguous(), weight = weight_.contiguous(),
                offset = offset_.contiguous(), mask = mask_.contiguous();
@@ -294,15 +375,13 @@ Tensor modulated_deform_conv_forward(
       (input.size(3) + 2 * pad_w - (dilation_w * (kernel_w - 1) + 1)) /
           stride_w +
       1;
-  TORCH_CHECK(out_h > 0 && out_w > 0,
-              "modulated_deform_conv: the input is too small for the kernel");
   Tensor output =
       at::empty({input.size(0), weight.size(0), out_h, out_w}, input.options());
+  if (input.size(0) == 0) return output;
   modulated_deform_conv_forward_fallthrough(
-      input, weight, bias, at::empty({0}, input.options()), offset, mask,
-      output, at::empty({0}, input.options()), kernel_h, kernel_w, stride_h,
-      stride_w, pad_h, pad_w, dilation_h, dilation_w, group, deformable_group,
-      with_bias);
+      input, weight, bias, offset, mask, output,
+      at::empty({0}, input.options()), kernel_h, kernel_w, stride_h, stride_w,
+      pad_h, pad_w, dilation_h, dilation_w, group, deformable_group, with_bias);
   return output;
 }
 
@@ -314,6 +393,15 @@ modulated_deform_conv_backward(
     int64_t kernel_w, int64_t stride_h, int64_t stride_w, int64_t pad_h,
     int64_t pad_w, int64_t dilation_h, int64_t dilation_w, int64_t group,
     int64_t deformable_group) {
+  CHECK_SAME_DEVICE(input_, weight_);
+  CHECK_SAME_DEVICE(input_, offset_);
+  CHECK_SAME_DEVICE(input_, mask_);
+  CHECK_SAME_DEVICE(input_, grad_output_);
+  CHECK_SAME_DEVICE_OPT(input_, bias_);
+  modulated_deform_conv_shape_check(
+      input_, weight_, offset_, mask_, bias_, &grad_output_, kernel_h, kernel_w,
+      stride_h, stride_w, pad_h, pad_w, dilation_h, dilation_w, group,
+      deformable_group);
   at::DeviceGuard guard(input_.device());
   const Tensor input = input_.contiguous(), weight = weight_.contiguous(),
                offset = offset_.contiguous(), mask = mask_.contiguous(),
@@ -326,6 +414,9 @@ modulated_deform_conv_backward(
   Tensor grad_bias = at::zeros_like(bias);  // stays empty without a bias
   Tensor grad_offset = at::zeros_like(offset);
   Tensor grad_mask = at::zeros_like(mask);
+  if (input.size(0) == 0) {
+    return {grad_input, grad_weight, grad_bias, grad_offset, grad_mask};
+  }
   modulated_deform_conv_backward_fallthrough(
       input, weight, bias, at::empty({0}, input.options()), offset, mask,
       at::empty({0}, input.options()), grad_input, grad_weight, grad_bias,

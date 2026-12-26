@@ -11,6 +11,7 @@ void BBoxOverlapsCUDAKernelLauncher(const Tensor bboxes1, const Tensor bboxes2,
 
 Tensor bbox_overlaps(const Tensor &bboxes1_, const Tensor &bboxes2_,
                      int64_t mode, bool aligned, int64_t offset) {
+  CHECK_SAME_DEVICE(bboxes1_, bboxes2_);
   const int64_t rows = bboxes1_.size(0), cols = bboxes2_.size(0);
   TORCH_CHECK(!aligned || rows == cols,
               "bbox_overlaps: aligned mode needs as many bboxes1 as bboxes2");

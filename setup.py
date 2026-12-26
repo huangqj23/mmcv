@@ -1,6 +1,7 @@
 import glob
 import os
 import re
+import sys
 from importlib.metadata import PackageNotFoundError, distribution
 from setuptools import find_packages, setup
 
@@ -27,9 +28,12 @@ def choose_requirement(primary, secondary):
 
 def get_version():
     version_file = 'mmcv/version.py'
+    # a namespace of its own: from Python 3.13 on (PEP 667), exec no longer
+    # reaches what locals() returns inside a function
+    namespace = {}
     with open(version_file, encoding='utf-8') as f:
-        exec(compile(f.read(), version_file, 'exec'))
-    version = locals()['__version__']
+        exec(compile(f.read(), version_file, 'exec'), namespace)
+    version = namespace['__version__']
     # e.g. MMCV_LOCAL_VERSION=cu124.torch2.6 gives 2.2.0+nv.1.cu124.torch2.6,
     # so wheels built for different torch / CUDA versions get distinct names
     local = os.getenv('MMCV_LOCAL_VERSION')
@@ -52,7 +56,6 @@ def parse_requirements(fname='requirements/runtime.txt', with_version=True):
     CommandLine:
         python -c "import setup; print(setup.parse_requirements())"
     """
-    import sys
     from os.path import exists
     require_fpath = fname
 
@@ -138,15 +141,17 @@ def get_extensions():
     ext_name = 'mmcv._ext'
     from torch.utils.cpp_extension import CppExtension, CUDAExtension
 
-    # prevent ninja from using too many resources
+    # Prevent ninja from using too many resources: leave a core free, and cap
+    # the jobs, since each compiler process takes 1-2 GB of memory. A MAX_JOBS
+    # set by the user wins.
     try:
         import psutil
-        num_cpu = len(psutil.Process().cpu_affinity())
-        cpu_use = max(4, num_cpu - 1)
+        cpu_use = min(len(psutil.Process().cpu_affinity()) - 1, 16)
     except (ModuleNotFoundError, AttributeError):
-        cpu_use = 4
+        # cpu_count() also counts cores this process may not use
+        cpu_use = min((os.cpu_count() or 1) - 1, 4)
 
-    os.environ.setdefault('MAX_JOBS', str(cpu_use))
+    os.environ.setdefault('MAX_JOBS', str(max(1, cpu_use)))
     define_macros = []
     if PY_LIMITED_API:
         # the ops reach Python through torch.ops, and mmcv._ext only uses the
@@ -157,6 +162,13 @@ def get_extensions():
     # when none is given, C++17 for torch 2.6 and C++20 for 2.15 (whose
     # headers refuse to compile as C++17)
     extra_compile_args = {'cxx': []}
+    # at::parallel_for in the CPU kernels is a plain loop without OpenMP. Not
+    # passed to the linker: on Linux the symbols then come from the OpenMP
+    # runtime torch has loaded, instead of a second one.
+    if sys.platform == 'win32':
+        extra_compile_args['cxx'].append('/openmp')
+    elif sys.platform.startswith('linux'):
+        extra_compile_args['cxx'].append('-fopenmp')
     op_files = glob.glob('./mmcv/ops/csrc/pytorch/*.cpp') + \
         glob.glob('./mmcv/ops/csrc/pytorch/cpu/*.cpp')
 
@@ -208,6 +220,7 @@ setup(
         'Programming Language :: Python :: 3.10',
         'Programming Language :: Python :: 3.11',
         'Programming Language :: Python :: 3.12',
+        'Programming Language :: Python :: 3.13',
         'Topic :: Utilities',
     ],
     url='https://github.com/open-mmlab/mmcv',

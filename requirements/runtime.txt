@@ -1,5 +1,5 @@
 addict
-mmengine>=0.3.0
+mmengine>=0.8.0
 numpy
 packaging
 Pillow

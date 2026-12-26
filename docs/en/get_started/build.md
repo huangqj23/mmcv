@@ -1,5 +1,11 @@
 ## Build MMCV from source
 
+```{note}
+The nv branch only builds for NVIDIA GPUs and CPU. Follow the section
+"The nv branch" of the README instead; the parts below about ROCm, MLU and
+other devices, and about `mmcv-full`, do not apply to it.
+```
+
 ### Build mmcv
 
 Before installing mmcv, make sure that PyTorch has been successfully installed following the [PyTorch official installation guide](https://pytorch.org/get-started/locally/#start-locally). This can be verified using the following command

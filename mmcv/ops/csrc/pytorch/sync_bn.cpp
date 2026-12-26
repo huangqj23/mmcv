@@ -28,6 +28,8 @@ void SyncBNBackwardDataCUDAKernelLauncher(const Tensor grad_output,
                                           const Tensor norm, const Tensor std,
                                           Tensor grad_input);
 
+// The kernels write every element of their outputs, so these are not
+// initialized.
 static at::TensorOptions float_options(const Tensor &t) {
   return t.options().dtype(at::kFloat);
 }
@@ -35,15 +37,22 @@ static at::TensorOptions float_options(const Tensor &t) {
 Tensor sync_bn_forward_mean(const Tensor &input_) {
   at::DeviceGuard guard(input_.device());
   const Tensor input = input_.contiguous();
-  Tensor mean = at::zeros({input.size(1)}, float_options(input));
+  if (input.size(0) == 0 || input.size(1) == 0 || input.size(2) == 0) {
+    return at::zeros({input.size(1)}, float_options(input));
+  }
+  Tensor mean = at::empty({input.size(1)}, float_options(input));
   SyncBNForwardMeanCUDAKernelLauncher(input, mean);
   return mean;
 }
 
 Tensor sync_bn_forward_var(const Tensor &input_, const Tensor &mean) {
+  CHECK_SAME_DEVICE(input_, mean);
   at::DeviceGuard guard(input_.device());
   const Tensor input = input_.contiguous();
-  Tensor var = at::zeros({input.size(1)}, float_options(input));
+  if (input.size(0) == 0 || input.size(1) == 0 || input.size(2) == 0) {
+    return at::zeros({input.size(1)}, float_options(input));
+  }
+  Tensor var = at::empty({input.size(1)}, float_options(input));
   SyncBNForwardVarCUDAKernelLauncher(input, mean.contiguous(), var);
   return var;
 }
@@ -53,13 +62,20 @@ std::tuple<Tensor, Tensor, Tensor> sync_bn_forward_output(
     const Tensor &input_, const Tensor &mean, const Tensor &var,
     const Tensor &weight, const Tensor &bias, Tensor &running_mean,
     Tensor &running_var, double eps, double momentum, int64_t group_size) {
+  CHECK_SAME_DEVICE(input_, mean);
+  CHECK_SAME_DEVICE(input_, var);
+  CHECK_SAME_DEVICE(input_, weight);
+  CHECK_SAME_DEVICE(input_, bias);
+  CHECK_SAME_DEVICE(input_, running_mean);
+  CHECK_SAME_DEVICE(input_, running_var);
   TORCH_CHECK(running_mean.is_contiguous() && running_var.is_contiguous(),
               "sync_bn: running statistics must be contiguous");
   at::DeviceGuard guard(input_.device());
   const Tensor input = input_.contiguous();
-  Tensor output = at::zeros_like(input);
-  Tensor norm = at::zeros_like(input, float_options(input));
-  Tensor std = at::zeros({input.size(1)}, float_options(input));
+  Tensor output = at::empty_like(input);
+  Tensor norm = at::empty_like(input, float_options(input));
+  Tensor std = at::empty({input.size(1)}, float_options(input));
+  if (input.size(1) == 0) return {output, norm, std};
   SyncBNForwardOutputCUDAKernelLauncher(
       input, mean.contiguous(), var.contiguous(), running_mean, running_var,
       weight.contiguous(), bias.contiguous(), norm, std, output, eps, momentum,
@@ -69,10 +85,16 @@ std::tuple<Tensor, Tensor, Tensor> sync_bn_forward_output(
 
 std::tuple<Tensor, Tensor> sync_bn_backward_param(const Tensor &grad_output_,
                                                   const Tensor &norm) {
+  CHECK_SAME_DEVICE(grad_output_, norm);
   at::DeviceGuard guard(grad_output_.device());
   const Tensor grad_output = grad_output_.contiguous();
-  Tensor grad_weight = at::zeros({grad_output.size(1)}, float_options(norm));
-  Tensor grad_bias = at::zeros({grad_output.size(1)}, float_options(norm));
+  if (grad_output.size(0) == 0 || grad_output.size(1) == 0 ||
+      grad_output.size(2) == 0) {
+    return {at::zeros({grad_output.size(1)}, float_options(norm)),
+            at::zeros({grad_output.size(1)}, float_options(norm))};
+  }
+  Tensor grad_weight = at::empty({grad_output.size(1)}, float_options(norm));
+  Tensor grad_bias = at::empty({grad_output.size(1)}, float_options(norm));
   SyncBNBackwardParamCUDAKernelLauncher(grad_output, norm.contiguous(),
                                         grad_weight, grad_bias);
   return {grad_weight, grad_bias};
@@ -81,9 +103,15 @@ std::tuple<Tensor, Tensor> sync_bn_backward_param(const Tensor &grad_output_,
 Tensor sync_bn_backward_data(const Tensor &grad_output_, const Tensor &weight,
                              const Tensor &grad_weight, const Tensor &grad_bias,
                              const Tensor &norm, const Tensor &std) {
+  CHECK_SAME_DEVICE(grad_output_, weight);
+  CHECK_SAME_DEVICE(grad_output_, grad_weight);
+  CHECK_SAME_DEVICE(grad_output_, grad_bias);
+  CHECK_SAME_DEVICE(grad_output_, norm);
+  CHECK_SAME_DEVICE(grad_output_, std);
   at::DeviceGuard guard(grad_output_.device());
   const Tensor grad_output = grad_output_.contiguous();
-  Tensor grad_input = at::zeros_like(grad_output);
+  Tensor grad_input = at::empty_like(grad_output);
+  if (grad_input.numel() == 0) return grad_input;
   SyncBNBackwardDataCUDAKernelLauncher(
       grad_output, weight.contiguous(), grad_weight.contiguous(),
       grad_bias.contiguous(), norm.contiguous(), std.contiguous(), grad_input);

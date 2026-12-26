@@ -167,3 +167,34 @@ class TestMdconv:
             with autocast(enabled=True):
                 self._test_amp_mdconv(torch.float, device=device)
                 self._test_amp_mdconv(torch.half, device=device)
+
+    @pytest.mark.parametrize('device', [
+        'cpu',
+        pytest.param(
+            'cuda',
+            marks=pytest.mark.skipif(
+                not IS_CUDA_AVAILABLE, reason='requires CUDA support'))
+    ])
+    def test_mdconv_empty_batch_and_shape_checks(self, device):
+        from mmcv.ops import ModulatedDeformConv2dPack, modulated_deform_conv2d
+        model = ModulatedDeformConv2dPack(4, 6, 3, padding=1).to(device)
+        x_empty = torch.empty((0, 4, 8, 8), device=device, requires_grad=True)
+        out = model(x_empty)
+        assert out.shape == (0, 6, 8, 8)
+        out.sum().backward()
+        assert x_empty.grad.shape == x_empty.shape
+
+        x = torch.randn(1, 4, 8, 8, device=device)
+        w = torch.randn(6, 4, 3, 3, device=device)
+        good_off = torch.zeros(1, 18, 8, 8, device=device)
+        good_mask = torch.ones(1, 9, 8, 8, device=device)
+        with pytest.raises(RuntimeError, match='invalid offset shape'):
+            modulated_deform_conv2d(x, torch.zeros(1, 2, 8, 8, device=device),
+                                    good_mask, w, None, 1, 1)
+        with pytest.raises(RuntimeError, match='invalid mask shape'):
+            modulated_deform_conv2d(x, good_off,
+                                    torch.ones(1, 9, 4, 4, device=device), w,
+                                    None, 1, 1)
+        with pytest.raises(RuntimeError, match='invalid bias shape'):
+            modulated_deform_conv2d(x, good_off, good_mask, w,
+                                    torch.zeros(3, device=device), 1, 1)

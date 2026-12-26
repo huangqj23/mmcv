@@ -93,15 +93,12 @@ __global__ void CARAFEForward(
 #endif
 
   int index = threadIdx.x + blockIdx.x * blockDim.x;
-  if (index > num_kernels - 1) {
-    return;
-  }
   const int pixel_id = threadIdx.x / THREADS_PER_PIXEL;
   const int split_id = threadIdx.x % THREADS_PER_PIXEL;
-  index = index / THREADS_PER_PIXEL;
-  const int pw = index % width;
-  const int ph = (index / width) % height;
-  const int n = index / width / height;
+  const int pixel_idx = index / THREADS_PER_PIXEL;
+  const int pw = pixel_idx % width;
+  const int ph = (pixel_idx / width) % height;
+  const int n = pixel_idx / width / height;
 
   const int down_pw = pw / scale_factor;
   const int down_ph = ph / scale_factor;
@@ -110,11 +107,16 @@ __global__ void CARAFEForward(
   const int end_w = down_pw + (kernel_size - 1) / 2 + 1;
   const int start_h = down_ph - (kernel_size - 1) / 2;
   const int end_h = down_ph + (kernel_size - 1) / 2 + 1;
-  for (int c = split_id; c < mask_channels; c += THREADS_PER_PIXEL) {
-    int mask_index = Loc2Index(n, ph, pw, c, height, width, mask_channels);
-    shared_mask[c * WARP_SIZE + pixel_id] = bottom_masks[mask_index];
+  if (index < num_kernels) {
+    for (int c = split_id; c < mask_channels; c += THREADS_PER_PIXEL) {
+      int mask_index = Loc2Index(n, ph, pw, c, height, width, mask_channels);
+      shared_mask[c * WARP_SIZE + pixel_id] = bottom_masks[mask_index];
+    }
   }
   __syncthreads();
+  if (index >= num_kernels) {
+    return;
+  }
 
   const int channels_per_group = ceilf(channels / (float)group_size);
 #pragma unroll
@@ -160,38 +162,41 @@ __global__ void CARAFEBackward_Feature(
 #endif
 
   int index = threadIdx.x + blockIdx.x * blockDim.x;
-  if (index > num_kernels - 1) {
-    return;
-  }
-
   const int pixel_id = threadIdx.x / THREADS_PER_PIXEL;
   const int split_id = threadIdx.x % THREADS_PER_PIXEL;
   // (n, c, ph, pw) is an element in the bottom_data
-  index = index / THREADS_PER_PIXEL;
-  const int pw = index % width;
-  const int ph = (index / width) % height;
-  const int n = index / width / height;
+  const int pixel_idx = index / THREADS_PER_PIXEL;
+  const int pw = pixel_idx % width;
+  const int ph = (pixel_idx / width) % height;
+  const int n = pixel_idx / width / height;
 
   const int start_w = pw - (kernel_size - 1) * scale_factor / 2;
   const int end_w = pw + (kernel_size - 1) * scale_factor / 2 + 1;
   const int start_h = ph - (kernel_size - 1) * scale_factor / 2;
   const int end_h = ph + (kernel_size - 1) * scale_factor / 2 + 1;
-  for (int c = split_id; c < mask_channels; c += THREADS_PER_PIXEL) {
-    const int mask_w = (c % kernel_size) * scale_factor;
-    const int mask_h = (c / kernel_size % kernel_size) * scale_factor;
-    const int mask_x = start_w + mask_w;
-    const int mask_y = start_h + mask_h;
-    if (mask_y < 0 || mask_y > height - 1 || mask_x < 0 || mask_x > width - 1) {
-      shared_mask[c * WARP_SIZE + pixel_id] = 0;
-      continue;
+  if (index < num_kernels) {
+    for (int c = split_id; c < mask_channels; c += THREADS_PER_PIXEL) {
+      const int mask_w = (c % kernel_size) * scale_factor;
+      const int mask_h = (c / kernel_size % kernel_size) * scale_factor;
+      const int mask_x = start_w + mask_w;
+      const int mask_y = start_h + mask_h;
+      if (mask_y < 0 || mask_y > height - 1 || mask_x < 0 ||
+          mask_x > width - 1) {
+        shared_mask[c * WARP_SIZE + pixel_id] = 0;
+        continue;
+      }
+      const int mask_group = c / (kernel_size * kernel_size);
+      const int mask_c =
+          (2 * mask_group + 1) * kernel_size * kernel_size - c - 1;
+      int mask_index =
+          Loc2Index(n, mask_c, mask_y, mask_x, mask_channels, height, width);
+      shared_mask[c * WARP_SIZE + pixel_id] = bottom_masks[mask_index];
     }
-    const int mask_group = c / (kernel_size * kernel_size);
-    const int mask_c = (2 * mask_group + 1) * kernel_size * kernel_size - c - 1;
-    int mask_index =
-        Loc2Index(n, mask_c, mask_y, mask_x, mask_channels, height, width);
-    shared_mask[c * WARP_SIZE + pixel_id] = bottom_masks[mask_index];
   }
   __syncthreads();
+  if (index >= num_kernels) {
+    return;
+  }
   const int channels_per_group = ceilf(channels / (float)group_size);
 #pragma unroll
   for (int c = split_id; c < channels; c += THREADS_PER_PIXEL) {

@@ -115,5 +115,10 @@ def bbox_overlaps(bboxes1: torch.Tensor,
         assert bboxes1.size(0) == bboxes2.size(0)
 
     ext_loader.load()
+    dtype = bboxes1.dtype
+    if bboxes1.is_cuda and dtype in (torch.half, torch.bfloat16):
+        # The CUDA kernel computes in the dtype of the boxes, and the area of
+        # a 256 x 256 box overflows float16. The CPU kernel uses float32.
+        bboxes1, bboxes2 = bboxes1.float(), bboxes2.float()
     return torch.ops.mmcv.bbox_overlaps(bboxes1, bboxes2, mode_flag, aligned,
-                                        offset)
+                                        offset).to(dtype)

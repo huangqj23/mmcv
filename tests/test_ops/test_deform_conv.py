@@ -256,3 +256,19 @@ class TestDeformconv:
                     torch.float, device=device, threshold=threshold)
                 self._test_amp_deformconv(
                     torch.half, device=device, threshold=threshold)
+
+    @pytest.mark.parametrize('device', [
+        'cpu',
+        pytest.param(
+            'cuda',
+            marks=pytest.mark.skipif(
+                not IS_CUDA_AVAILABLE, reason='requires CUDA support'))
+    ])
+    def test_deformconv_empty_batch(self, device):
+        from mmcv.ops import DeformConv2dPack
+        model = DeformConv2dPack(4, 6, 3, padding=1).to(device)
+        x = torch.empty((0, 4, 8, 8), device=device, requires_grad=True)
+        out = model(x)
+        assert out.shape == (0, 6, 8, 8)
+        out.sum().backward()
+        assert x.grad.shape == x.shape

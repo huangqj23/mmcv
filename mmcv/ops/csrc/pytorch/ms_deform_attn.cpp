@@ -29,6 +29,10 @@ Tensor ms_deform_attn_forward(const Tensor &value, const Tensor &spatial_shapes,
                               const Tensor &level_start_index,
                               const Tensor &sampling_loc,
                               const Tensor &attn_weight, int64_t im2col_step) {
+  CHECK_SAME_DEVICE(value, spatial_shapes);
+  CHECK_SAME_DEVICE(value, level_start_index);
+  CHECK_SAME_DEVICE(value, sampling_loc);
+  CHECK_SAME_DEVICE(value, attn_weight);
   at::DeviceGuard guard(value.device());
   return ms_deform_attn_cuda_forward(
       value.contiguous(), spatial_shapes.contiguous(),
@@ -42,6 +46,11 @@ std::tuple<Tensor, Tensor, Tensor> ms_deform_attn_backward(
     const Tensor &level_start_index_, const Tensor &sampling_loc_,
     const Tensor &attn_weight_, const Tensor &grad_output_,
     int64_t im2col_step) {
+  CHECK_SAME_DEVICE(value_, spatial_shapes_);
+  CHECK_SAME_DEVICE(value_, level_start_index_);
+  CHECK_SAME_DEVICE(value_, sampling_loc_);
+  CHECK_SAME_DEVICE(value_, attn_weight_);
+  CHECK_SAME_DEVICE(value_, grad_output_);
   at::DeviceGuard guard(value_.device());
   const Tensor value = value_.contiguous(),
                spatial_shapes = spatial_shapes_.contiguous(),

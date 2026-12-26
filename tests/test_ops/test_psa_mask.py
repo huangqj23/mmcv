@@ -156,3 +156,43 @@ def test_psa_mask_pytorch(device, psa_type, h, w, h_mask, w_mask):
     grad_ref, = torch.autograd.grad(ref, x, grad)
     grad_out, = torch.autograd.grad(out, x, grad)
     assert torch.equal(grad_out, grad_ref)
+
+
+@pytest.mark.parametrize('device', [
+    'cpu',
+    pytest.param(
+        'cuda',
+        marks=pytest.mark.skipif(
+            not IS_CUDA_AVAILABLE, reason='requires CUDA support'))
+])
+@pytest.mark.parametrize('psa_type', ['collect', 'distribute'])
+def test_psa_mask_empty_batch(device, psa_type):
+    from mmcv.ops import PSAMask
+    x = torch.empty((0, 9, 4, 5), device=device, requires_grad=True)
+    out = PSAMask(psa_type, (3, 3))(x)
+    assert out.shape == (0, 20, 4, 5)
+    out.sum().backward()
+    assert x.grad.shape == x.shape
+
+
+@pytest.mark.skipif(not IS_CUDA_AVAILABLE, reason='requires CUDA support')
+@pytest.mark.parametrize('dtype', [torch.half, torch.bfloat16])
+@pytest.mark.parametrize('psa_type', ['collect', 'distribute'])
+def test_psa_mask_low_precision_cuda(dtype, psa_type):
+    from mmcv.ops import PSAMask
+    torch.manual_seed(0)
+    base = torch.randn(2, 9, 4, 5, device='cuda')
+    grad = torch.randn(2, 20, 4, 5, device='cuda')
+    m = PSAMask(psa_type, (3, 3))
+
+    x_ref = base.clone().requires_grad_()
+    out_ref = m(x_ref)
+    out_ref.backward(grad)
+
+    x = base.to(dtype).requires_grad_()
+    out = m(x)
+    out.backward(grad.to(dtype))
+    assert out.dtype == dtype and x.grad.dtype == dtype
+    torch.testing.assert_close(out.float(), out_ref, rtol=1e-2, atol=1e-2)
+    torch.testing.assert_close(
+        x.grad.float(), x_ref.grad, rtol=1e-2, atol=1e-2)

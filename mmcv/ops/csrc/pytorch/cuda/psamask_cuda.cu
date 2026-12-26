@@ -14,24 +14,30 @@ void PSAMaskForwardCUDAKernelLauncher(const int psa_type, const Tensor input,
                                       const int half_h_mask,
                                       const int half_w_mask) {
   int nthreads = num_ * h_feature * w_feature;
+  if (nthreads == 0) return;
+  at::cuda::CUDAGuard device_guard(input.device());
   cudaStream_t stream = at::cuda::getCurrentCUDAStream();
   if (psa_type == 0)
-    AT_DISPATCH_FLOATING_TYPES(
-        input.scalar_type(), "psamask_collect_forward_cuda", [&] {
-          psamask_collect_forward_cuda<scalar_t><<<nthreads, 512, 0, stream>>>(
-              nthreads, h_feature, w_feature, h_mask, w_mask, half_h_mask,
-              half_w_mask, input.data_ptr<scalar_t>(),
-              output.data_ptr<scalar_t>());
-        });
-  else
-    AT_DISPATCH_FLOATING_TYPES(
-        input.scalar_type(), "psamask_distribute_forward_cuda", [&] {
-          psamask_distribute_forward_cuda<scalar_t>
-              <<<nthreads, 512, 0, stream>>>(
+    AT_DISPATCH_FLOATING_TYPES_AND2(
+        at::kHalf, at::kBFloat16, input.scalar_type(),
+        "psamask_collect_forward_cuda", [&] {
+          psamask_collect_forward_cuda<scalar_t>
+              <<<GET_BLOCKS(nthreads), THREADS_PER_BLOCK, 0, stream>>>(
                   nthreads, h_feature, w_feature, h_mask, w_mask, half_h_mask,
                   half_w_mask, input.data_ptr<scalar_t>(),
                   output.data_ptr<scalar_t>());
         });
+  else
+    AT_DISPATCH_FLOATING_TYPES_AND2(
+        at::kHalf, at::kBFloat16, input.scalar_type(),
+        "psamask_distribute_forward_cuda", [&] {
+          psamask_distribute_forward_cuda<scalar_t>
+              <<<GET_BLOCKS(nthreads), THREADS_PER_BLOCK, 0, stream>>>(
+                  nthreads, h_feature, w_feature, h_mask, w_mask, half_h_mask,
+                  half_w_mask, input.data_ptr<scalar_t>(),
+                  output.data_ptr<scalar_t>());
+        });
+  AT_CUDA_CHECK(cudaGetLastError());
 }
 
 void PSAMaskBackwardCUDAKernelLauncher(
@@ -39,22 +45,28 @@ void PSAMaskBackwardCUDAKernelLauncher(
     const int num_, const int h_feature, const int w_feature, const int h_mask,
     const int w_mask, const int half_h_mask, const int half_w_mask) {
   int nthreads = num_ * h_feature * w_feature;
+  if (nthreads == 0) return;
+  at::cuda::CUDAGuard device_guard(grad_output.device());
   cudaStream_t stream = at::cuda::getCurrentCUDAStream();
   if (psa_type == 0)
-    AT_DISPATCH_FLOATING_TYPES(
-        grad_input.scalar_type(), "psamask_collect_backward_cuda", [&] {
-          psamask_collect_backward_cuda<scalar_t><<<nthreads, 512, 0, stream>>>(
-              nthreads, h_feature, w_feature, h_mask, w_mask, half_h_mask,
-              half_w_mask, grad_output.data_ptr<scalar_t>(),
-              grad_input.data_ptr<scalar_t>());
-        });
-  else
-    AT_DISPATCH_FLOATING_TYPES(
-        grad_input.scalar_type(), "psamask_distribute_backward_cuda", [&] {
-          psamask_distribute_backward_cuda<scalar_t>
-              <<<nthreads, 512, 0, stream>>>(
+    AT_DISPATCH_FLOATING_TYPES_AND2(
+        at::kHalf, at::kBFloat16, grad_input.scalar_type(),
+        "psamask_collect_backward_cuda", [&] {
+          psamask_collect_backward_cuda<scalar_t>
+              <<<GET_BLOCKS(nthreads), THREADS_PER_BLOCK, 0, stream>>>(
                   nthreads, h_feature, w_feature, h_mask, w_mask, half_h_mask,
                   half_w_mask, grad_output.data_ptr<scalar_t>(),
                   grad_input.data_ptr<scalar_t>());
         });
+  else
+    AT_DISPATCH_FLOATING_TYPES_AND2(
+        at::kHalf, at::kBFloat16, grad_input.scalar_type(),
+        "psamask_distribute_backward_cuda", [&] {
+          psamask_distribute_backward_cuda<scalar_t>
+              <<<GET_BLOCKS(nthreads), THREADS_PER_BLOCK, 0, stream>>>(
+                  nthreads, h_feature, w_feature, h_mask, w_mask, half_h_mask,
+                  half_w_mask, grad_output.data_ptr<scalar_t>(),
+                  grad_input.data_ptr<scalar_t>());
+        });
+  AT_CUDA_CHECK(cudaGetLastError());
 }

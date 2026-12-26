@@ -17,6 +17,12 @@ void CARAFEForwardCUDAKernelLauncher(const Tensor features, const Tensor masks,
   const int input_width = features.size(3);
 
   const int mask_channels = masks.size(1);
+  constexpr int kMaxMaskChannels =
+      (MAXIMIZE_KERNEL_SIZE ? MAX_SHARED_SCALAR_T * 2 : MAX_SHARED_SCALAR_T) /
+      WARP_SIZE;
+  TORCH_CHECK(mask_channels <= kMaxMaskChannels,
+              "carafe: group_size * kernel_size^2 must be at most ",
+              kMaxMaskChannels, ", got ", mask_channels);
 
   rfeatures.resize_({batch_size, input_height, input_width, channels});
   routput.resize_({batch_size, output_height, output_width, channels});
@@ -90,6 +96,12 @@ void CARAFEBackwardCUDAKernelLauncher(
   const int input_width = bottom_grad.size(3);
 
   const int mask_channels = masks.size(1);
+  constexpr int kMaxMaskChannels =
+      (MAXIMIZE_KERNEL_SIZE ? MAX_SHARED_SCALAR_T * 2 : MAX_SHARED_SCALAR_T) /
+      WARP_SIZE;
+  TORCH_CHECK(mask_channels <= kMaxMaskChannels,
+              "carafe: group_size * kernel_size^2 must be at most ",
+              kMaxMaskChannels, ", got ", mask_channels);
 
   rtop_grad.resize_({batch_size, output_height, output_width, channels});
   rbottom_grad.resize_({batch_size, input_height, input_width, channels});

@@ -24,10 +24,14 @@ __global__ void roi_pool_forward_cuda_kernel(
     T roi_x2 = (offset_rois[3] + 1) * spatial_scale;
     T roi_y2 = (offset_rois[4] + 1) * spatial_scale;
 
-    // force malformed rois to be 1x1
+    // malformed rois produce 0 and no gradient (argmax = -1)
     T roi_w = roi_x2 - roi_x1;
     T roi_h = roi_y2 - roi_y1;
-    if (roi_w <= 0 || roi_h <= 0) continue;
+    if (roi_w <= 0 || roi_h <= 0) {
+      output[index] = 0;
+      if (argmax != NULL) argmax[index] = -1;
+      continue;
+    }
 
     T bin_size_w = roi_w / static_cast<T>(pooled_width);
     T bin_size_h = roi_h / static_cast<T>(pooled_height);
@@ -43,18 +47,17 @@ __global__ void roi_pool_forward_cuda_kernel(
     bin_y1 = min(max(bin_y1, 0), height);
     bin_x2 = min(max(bin_x2, 0), width);
     bin_y2 = min(max(bin_y2, 0), height);
-    bool is_empty = (bin_y2 <= bin_y1) || (bin_x2 <= bin_x1);
 
     const T* offset_input =
         input + (roi_batch_ind * channels + c) * height * width;
     // Define an empty pooling region to be zero
     // If nothing is pooled, argmax = -1 causes nothing to be backprop'd
-    T max_val = is_empty ? 0 : -FLT_MAX;
+    T max_val = 0;
     int max_idx = -1;
     for (int h = bin_y1; h < bin_y2; ++h) {
       for (int w = bin_x1; w < bin_x2; ++w) {
         int offset = h * width + w;
-        if (offset_input[offset] > max_val) {
+        if (max_idx == -1 || offset_input[offset] > max_val) {
           max_val = offset_input[offset];
           max_idx = offset;
         }

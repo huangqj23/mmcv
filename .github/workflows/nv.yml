@@ -4,15 +4,21 @@
 #   relative to industrial (older files are not reformatted, to keep merges
 #   with industrial clean)
 # - cpu: build with the CPU kernels and run the op tests, for torch 2.6 (the
-#   lower bound), 2.8 (industrial-vision) and the newest release
+#   lower bound), 2.8 (industrial-vision) and the newest release; once more on
+#   the newest Python, with the released mmengine instead of our fork. Builds
+#   the CPU wheels
 # - export: the segmentation codebase's export tool on models that use the
 #   ops (PSAMask, DCN, MultiScaleDeformableAttention), ONNX Runtime and
 #   OpenVINO against PyTorch; TorchScript exporter on torch 2.6, dynamo
 #   exporter on the newest torch
 # - cuda: build the CUDA wheels for the same torch versions (the hosted
-#   runners have no GPU, so the CUDA tests run on our own machines) and count
-#   deprecation warnings in the build log, which flag C++ APIs that PyTorch
-#   is about to drop
+#   runners have no GPU, so they only compile) and count deprecation warnings
+#   in the build log, which flag C++ APIs that PyTorch is about to drop
+# - gpu: build and run the op tests on a machine of ours with a GPU, the only
+#   job that runs the CUDA kernels. Off until there is a self-hosted runner
+#   with the label gpu and these repository variables: GPU_RUNNER=1, and if
+#   the defaults do not fit, GPU_CUDA_HOME (/usr/local/cuda) and GPU_PYTHON
+#   (python3; 3.10 or newer)
 # - release: on a tag v<version with + replaced by ->, e.g. v2.2.0-nv.1,
 #   attach the wheels to a GitHub release:
 #   pip install mmcv==2.2.0+nv.1.cu124.torch2.6 \
@@ -35,14 +41,17 @@ permissions:
   contents: read
 
 env:
-  # nv needs this mmengine fork (cfg_type_matches; checkpoints load with the
-  # weights_only default of torch >= 2.6)
+  # nv works with a released mmengine >= 0.8 too; this fork also loads
+  # checkpoints under the weights_only default of torch >= 2.6
   MMENGINE: git+https://github.com/huangqj23/mmengine.git@industrial
   OP_TESTS: >-
     bbox bilinear_grid_sample carafe cc_attention corner_pool deform_conv
     deform_roi_pool focal_loss info masked_conv2d merge_cells
     modulated_deform_conv ms_deformable_attn nms noncontiguous onnx psa_mask
     roi_align roi_pool saconv syncbn torch_library
+  OTHER_TESTS: >-
+    tests/test_cnn/test_cfg_type_class.py tests/test_utils/test_ext_loader.py
+    tests/test_image/test_photometric.py
 
 jobs:
   lint:
@@ -73,19 +82,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # wheel: build the CPU wheel here. One per torch version is enough,
+        # an abi3 wheel covers every Python
         include:
           # the company server; same numpy / opencv as there
           - torch: '2.6.0'
             python: '3.10'
             pins: "'numpy<2' 'opencv-python-headless<4.12'"
+            wheel: true
           # industrial-vision on AutoDL
           - torch: '2.8.0'
             python: '3.10'
             pins: "'numpy<2' 'opencv-python-headless<4.12'"
+            wheel: true
           # the newest release
           - torch: '2.15.0'
             python: '3.12'
             pins: numpy opencv-python-headless
+            wheel: true
+          # what a plain pip install gives: the released mmengine
+          - torch: '2.15.0'
+            python: '3.13'
+            pins: numpy opencv-python-headless
+            mmengine: mmengine
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -100,7 +119,7 @@ jobs:
           export PIP_CONSTRAINT=$RUNNER_TEMP/pins.txt
           pip install torch==${{ matrix.torch }} --index-url https://download.pytorch.org/whl/cpu
           pip install 'setuptools<70' wheel ninja ${{ matrix.pins }}
-          pip install --no-build-isolation "mmengine @ $MMENGINE"
+          pip install --no-build-isolation "${{ matrix.mmengine || format('mmengine @ {0}', env.MMENGINE) }}"
           pip install pytest onnx onnxruntime
       - name: Build mmcv with the CPU kernels
         env:
@@ -113,7 +132,23 @@ jobs:
         run: |
           files=""
           for t in $OP_TESTS; do files="$files tests/test_ops/test_$t.py"; done
-          python -m pytest -q -p no:cacheprovider -rfE $files tests/test_image/test_photometric.py
+          python -m pytest -q -p no:cacheprovider -rfE $files $OTHER_TESTS
+      - name: Build the wheel
+        if: matrix.wheel
+        env:
+          MMCV_WITH_OPS: 1
+          FORCE_CUDA: 0
+        run: |
+          torch_mm=$(python -c "import torch; print('.'.join(torch.__version__.split('.')[:2]))")
+          export MMCV_LOCAL_VERSION=cpu.torch$torch_mm
+          pip wheel --no-build-isolation --no-deps -w dist .
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        if: matrix.wheel
+        with:
+          name: wheel-torch${{ matrix.torch }}-cpu
+          path: dist/*.whl
+          retention-days: 14
 
   export:
     # tools/deploy/export.py of the segmentation codebase on models that
@@ -232,7 +267,7 @@ jobs:
         run: |
           torch_mm=$(python -c "import torch; print('.'.join(torch.__version__.split('.')[:2]))")
           export MMCV_LOCAL_VERSION=${{ matrix.cu }}.torch$torch_mm
-          python setup.py bdist_wheel 2>&1 | tee build.log
+          pip wheel -v --no-build-isolation --no-deps -w dist . 2>&1 | tee build.log
           test "${PIPESTATUS[0]}" -eq 0
           ls -l dist
       - name: Count deprecation warnings
@@ -242,6 +277,52 @@ jobs:
           name: wheel-torch${{ matrix.torch }}-${{ matrix.cu }}
           path: dist/*.whl
           retention-days: 14
+
+  gpu:
+    # A pull request can change this file, so the condition below does not keep
+    # its code off our machine by itself. Before turning the job on, require
+    # approval for all external contributors in Settings > Actions > General.
+    if: vars.GPU_RUNNER == '1' && github.event_name != 'pull_request'
+    runs-on: [self-hosted, linux, gpu]
+    timeout-minutes: 60
+    env:
+      # nvcc must have the CUDA major version of torch
+      CUDA_HOME: ${{ vars.GPU_CUDA_HOME || '/usr/local/cuda' }}
+      GPU_PYTHON: ${{ vars.GPU_PYTHON || 'python3' }}
+    steps:
+      # not actions/checkout: its Node 20 needs glibc 2.28, and our machine
+      # runs Ubuntu 18.04
+      - name: Check out
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q -f FETCH_HEAD
+          git clean -ffdxq
+      - name: Install torch, mmengine and the test dependencies
+        run: |
+          "$GPU_PYTHON" -m venv --clear "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+          printf '%s\n' 'numpy<2' 'opencv-python-headless<4.12' > "$RUNNER_TEMP/pins.txt"
+          echo "PIP_CONSTRAINT=$RUNNER_TEMP/pins.txt" >> "$GITHUB_ENV"
+          export PIP_CONSTRAINT=$RUNNER_TEMP/pins.txt
+          # the pip that comes with Python 3.10 rejects typing_extensions
+          pip install -U pip
+          pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+          pip install 'setuptools<70' wheel ninja psutil numpy opencv-python-headless
+          pip install --no-build-isolation "mmengine @ $MMENGINE"
+          pip install pytest onnx onnxruntime
+      - name: Build mmcv with the CUDA kernels
+        env:
+          MMCV_WITH_OPS: 1
+          FORCE_CUDA: 1
+        run: pip install --no-build-isolation -e .
+      - name: Test
+        run: |
+          python -c "import torch; assert torch.cuda.is_available(), 'no GPU'"
+          files=""
+          for t in $OP_TESTS; do files="$files tests/test_ops/test_$t.py"; done
+          python -m pytest -q -p no:cacheprovider -rfE $files $OTHER_TESTS
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -265,4 +346,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.whl \
             --title "mmcv $GITHUB_REF_NAME" \
-            --notes "Wheels for NVIDIA GPUs (sm_75, sm_89) and CPU, one per torch / CUDA version, for every Python >= 3.10 (abi3)."
+            --notes "Wheels for NVIDIA GPUs (sm_75, sm_89; cuXXX) and for the CPU version of torch (cpu), one per torch / CUDA version, for every Python >= 3.10 (abi3)."

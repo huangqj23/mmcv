@@ -3,17 +3,22 @@
 
 * ``torch.library.opcheck``: the schema, the fake (shape) functions, the
   autograd registration and AOT dispatch agree with the CPU / CUDA kernels.
-* ``gradcheck`` of the registered backward functions, in float64.
+* ``gradcheck`` of the registered backward functions, in float64. Second
+  derivatives are right (PSAMask) or raise.
+* No op returns uninitialized memory.
 * ``torch.compile(fullgraph=True)`` gives the eager results without breaking
   the graph.
 * ``import mmcv.ops`` leaves the compiled library unloaded.
 """
+import locale
+import os
 import subprocess
 import sys
+import traceback
 
 import pytest
 import torch
-from torch.autograd import gradcheck
+from torch.autograd import gradcheck, gradgradcheck
 
 from mmcv.utils import ext_loader
 
@@ -28,6 +33,26 @@ DEVICES = ['cpu', CUDA]
 
 ALL_TESTS = ('test_schema', 'test_autograd_registration', 'test_faketensor',
              'test_aot_dispatch_dynamic')
+
+# torch.compile and test_aot_dispatch_dynamic import inductor, which reads its
+# UTF-8 templates in the encoding of the locale. That fails on a Chinese
+# Windows unless Python runs in UTF-8 mode.
+UTF8 = locale.getpreferredencoding(False).lower() in ('utf-8', 'utf8')
+UTF8_REASON = 'torch cannot read its own templates here; set PYTHONUTF8=1'
+
+# Ops without a CPU kernel (csrc/pytorch/cuda_only.cpp). A machine without a
+# GPU cannot test them, and must not leave any other op untested.
+CUDA_ONLY = {
+    'carafe_backward', 'carafe_forward', 'carafe_naive_backward',
+    'carafe_naive_forward', 'deform_roi_pool_backward',
+    'deform_roi_pool_forward', 'masked_col2im_forward',
+    'masked_im2col_forward', 'ms_deform_attn_backward',
+    'ms_deform_attn_forward', 'roi_pool_backward', 'roi_pool_forward',
+    'sigmoid_focal_loss_backward', 'sigmoid_focal_loss_forward',
+    'softmax_focal_loss_backward', 'softmax_focal_loss_forward',
+    'sync_bn_backward_data', 'sync_bn_backward_param', 'sync_bn_forward_mean',
+    'sync_bn_forward_output', 'sync_bn_forward_var'
+}
 
 
 def _ops():
@@ -208,11 +233,21 @@ def _case_ids(device):
 def test_opcheck(device):
     failures = []
     for name, op, args, tests in _cases(device):
+        if not UTF8:
+            tests = tuple(t for t in tests if t != 'test_aot_dispatch_dynamic')
         try:
             torch.library.opcheck(op, args, test_utils=tests)
         except Exception as e:  # noqa: BLE001
-            failures.append(f'{name}: {str(e).splitlines()[0][:300]}')
+            # opcheck's own message only names the test; the cause says why
+            cause = e.__cause__ or e
+            trace = ''.join(
+                traceback.format_exception(
+                    type(cause), cause, cause.__traceback__))
+            failures.append(f'{name}: {str(e).splitlines()[0][:300]}\n'
+                            f'{trace[-1500:]}')
     assert not failures, '\n'.join(failures)
+    if not UTF8:
+        pytest.skip(f'test_aot_dispatch_dynamic not run: {UTF8_REASON}')
 
 
 def test_every_op_is_covered():
@@ -231,9 +266,62 @@ def test_every_op_is_covered():
     untested = names - covered - {
         'get_compiler_version', 'get_compiling_cuda_version'
     }
-    if not torch.cuda.is_available():
-        pytest.skip(f'CUDA-only ops not checked: {sorted(untested)}')
-    assert not untested
+    assert untested == (set() if torch.cuda.is_available() else CUDA_ONLY)
+
+
+@pytest.mark.parametrize('name', sorted(CUDA_ONLY))
+def test_cuda_only_op_says_so_on_cpu(name):
+    op = getattr(_ops(), name).default
+    values = {
+        'Tensor': torch.zeros(1),
+        'Optional[Tensor]': None,
+        'int': 1,
+        'float': 1.,
+        'bool': True,
+        'List[int]': [1]
+    }
+    args = [values[str(a.type)] for a in op._schema.arguments]
+    with pytest.raises(
+            NotImplementedError, match=f'mmcv::{name} only has a CUDA kernel'):
+        op(*args)
+
+
+@pytest.mark.parametrize('device', DEVICES)
+@pytest.mark.filterwarnings('ignore:.*determinis')
+def test_no_uninitialized_memory(device):
+    # In deterministic mode torch fills every new tensor with NaN, which shows
+    # up in the output if a kernel leaves out an element.
+    for name, op, args, _ in _cases(device):
+        expected = op(*args)
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        try:
+            assert torch.empty(1, device=device).isnan()
+            actual = op(*args)
+        finally:
+            torch.use_deterministic_algorithms(False)
+        torch.testing.assert_close(
+            actual, expected, msg=lambda msg, name=name: f'{name}: {msg}')
+
+
+@pytest.mark.parametrize('device', DEVICES)
+def test_second_derivatives_raise(device):
+    # without an autograd function of the backward ops they would be zero
+    checked = set()
+    for name, op, args, _ in _cases(device):
+        # sync_bn: only called by SyncBatchNormFunction, which raises itself
+        if '_backward' not in name or name.startswith(('psamask', 'sync_bn')):
+            continue
+        args = [
+            a.detach().requires_grad_()
+            if torch.is_tensor(a) and a.is_floating_point() else a
+            for a in args
+        ]
+        out = op(*args)
+        out = out[0] if isinstance(out, tuple) else out
+        with pytest.raises(NotImplementedError, match='second derivatives'):
+            out.sum().backward()
+        checked.add(name)
+    assert checked
 
 
 # ---- backward functions, through the public Python API, in float64 ----
@@ -255,6 +343,8 @@ def test_gradcheck_roi_align_psa_mask(device):
     for psa_type in (0, 1):
         assert gradcheck(lambda t: _ops().psamask_forward(t, psa_type, 3, 3),
                          (feat.requires_grad_(), ))
+        assert gradgradcheck(
+            lambda t: _ops().psamask_forward(t, psa_type, 3, 3), (feat, ))
 
 
 @pytest.mark.parametrize('device', DEVICES)
@@ -373,24 +463,34 @@ def _compare_compiled(fn, inputs, backend='aot_eager'):
             torch.testing.assert_close(a.grad, b.grad, **tol)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='requires CUDA')
+@pytest.mark.skipif(not UTF8, reason=UTF8_REASON)
+@pytest.mark.parametrize('device', DEVICES)
 @pytest.mark.parametrize('backend', ['aot_eager', 'inductor'])
-def test_compile_fullgraph(backend):
-    from mmcv.ops import (DeformConv2dPack, ModulatedDeformConv2dPack,
-                          roi_align, sigmoid_focal_loss)
-    from mmcv.ops.multi_scale_deform_attn import \
-        multi_scale_deformable_attn_cuda
+def test_compile_fullgraph(device, backend):
+    from mmcv.ops import DeformConv2dPack, ModulatedDeformConv2dPack, roi_align
+    if (device == 'cpu' and backend == 'inductor' and sys.platform == 'win32'
+            and 'INCLUDE' not in os.environ):
+        pytest.skip('inductor compiles C++ for the CPU; run in a VS prompt')
     torch.manual_seed(0)
-    x = torch.rand(2, 4, 9, 9, device='cuda', requires_grad=True)
+    x = torch.rand(2, 4, 9, 9, device=device, requires_grad=True)
     for cls in (DeformConv2dPack, ModulatedDeformConv2dPack):
-        model = cls(4, 6, 3, padding=1).cuda()
+        model = cls(4, 6, 3, padding=1).to(device)
         torch.nn.init.normal_(model.conv_offset.weight, std=0.3)
         _compare_compiled(model, [x], backend)
 
-    rois = _rois(4, 2, 9, 'cuda')
+    rois = _rois(4, 2, 9, device)
     _compare_compiled(lambda t: roi_align(t, rois, (2, 2), 1.0, 2), [x],
                       backend)
 
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='requires CUDA')
+@pytest.mark.skipif(not UTF8, reason=UTF8_REASON)
+@pytest.mark.parametrize('backend', ['aot_eager', 'inductor'])
+def test_compile_fullgraph_cuda_only_ops(backend):
+    from mmcv.ops import sigmoid_focal_loss
+    from mmcv.ops.multi_scale_deform_attn import \
+        multi_scale_deformable_attn_cuda
+    torch.manual_seed(0)
     target = torch.randint(0, 5, (6, ), device='cuda')
     _compare_compiled(lambda t: sigmoid_focal_loss(t, target, reduction='sum'),
                       [torch.randn(6, 5, device='cuda', requires_grad=True)],
@@ -414,14 +514,14 @@ _FRESH = """
 import sys, torch
 import mmcv.ops
 assert 'mmcv._ext' not in sys.modules, 'import mmcv.ops loaded mmcv._ext'
-if torch.cuda.is_available():
-    # the first op call happens inside a compiled region
-    from mmcv.ops import DeformConv2dPack
-    model = DeformConv2dPack(2, 4, 3, padding=1).cuda()
-    x = torch.rand(1, 2, 6, 6, device='cuda')
-    out = torch.compile(model, fullgraph=True, backend='aot_eager')(x)
-    torch.testing.assert_close(out, model(x))
-    assert 'mmcv._ext' in sys.modules
+# the first op call happens inside a compiled region
+from mmcv.ops import DeformConv2dPack
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
+model = DeformConv2dPack(2, 4, 3, padding=1).to(device)
+x = torch.rand(1, 2, 6, 6, device=device)
+out = torch.compile(model, fullgraph=True, backend='aot_eager')(x)
+torch.testing.assert_close(out, model(x))
+assert 'mmcv._ext' in sys.modules
 print('ok')
 """
 
@@ -429,6 +529,74 @@ print('ok')
 def test_lazy_load_and_compile_in_fresh_process():
     result = subprocess.run([sys.executable, '-c', _FRESH],
                             capture_output=True,
-                            text=True)
+                            text=True,
+                            encoding='utf-8',
+                            env=dict(os.environ, PYTHONUTF8='1'))
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.strip().endswith('ok')
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='requires CUDA')
+def test_cross_device_inputs_raise():
+    from mmcv.ops import (MaskedConv2d, bbox_overlaps, carafe, carafe_naive,
+                          deform_conv2d, deform_roi_pool,
+                          modulated_deform_conv2d, nms, roi_align, roi_pool,
+                          sigmoid_focal_loss, softmax_focal_loss)
+    from mmcv.ops.multi_scale_deform_attn import \
+        multi_scale_deformable_attn_cuda
+
+    with pytest.raises(RuntimeError, match='same device'):
+        bbox_overlaps(_boxes(2, 'cuda'), _boxes(2, 'cpu'))
+    with pytest.raises(RuntimeError, match='same device'):
+        nms(_boxes(4, 'cpu'), torch.rand(4, device='cuda'), 0.5)
+    with pytest.raises(RuntimeError, match='same device'):
+        roi_align(
+            torch.rand(1, 3, 8, 8, device='cuda'), _rois(2, 1, 8, 'cpu'),
+            (2, 2))
+    with pytest.raises(RuntimeError, match='same device'):
+        roi_pool(
+            torch.rand(1, 3, 8, 8, device='cuda'), _rois(2, 1, 8, 'cpu'),
+            (2, 2))
+    with pytest.raises(RuntimeError, match='same device'):
+        deform_roi_pool(
+            torch.rand(1, 3, 8, 8, device='cuda'), _rois(2, 1, 8, 'cpu'), None,
+            (2, 2))
+    for fn in (carafe, carafe_naive):
+        with pytest.raises(RuntimeError, match='same device'):
+            fn(
+                torch.rand(1, 4, 4, 4, device='cuda'),
+                torch.rand(1, 9, 8, 8, device='cpu'), 3, 1, 2)
+    with pytest.raises(RuntimeError, match='same device'):
+        deform_conv2d(
+            torch.rand(1, 4, 6, 6, device='cuda'),
+            torch.zeros(1, 18, 6, 6, device='cpu'),
+            torch.rand(4, 4, 3, 3, device='cuda'),
+            padding=1)
+    with pytest.raises(RuntimeError, match='same device'):
+        modulated_deform_conv2d(
+            torch.rand(1, 4, 6, 6, device='cuda'),
+            torch.zeros(1, 18, 6, 6, device='cuda'),
+            torch.ones(1, 9, 6, 6, device='cpu'),
+            torch.rand(4, 4, 3, 3, device='cuda'),
+            padding=1)
+    for fn in (sigmoid_focal_loss, softmax_focal_loss):
+        with pytest.raises(RuntimeError, match='same device'):
+            fn(
+                torch.randn(4, 3, device='cuda'),
+                torch.zeros(4, dtype=torch.long, device='cpu'))
+    with pytest.raises(RuntimeError, match='same device'):
+        m = MaskedConv2d(2, 2, 3, padding=1).cuda()
+        with torch.no_grad():
+            m(
+                torch.rand(1, 2, 6, 6, device='cuda'),
+                torch.ones(1, 6, 6, device='cpu'))
+    with pytest.raises(RuntimeError, match='same device'):
+        multi_scale_deformable_attn_cuda(
+            torch.rand(1, 20, 2, 4, device='cuda'),
+            torch.tensor([[4, 4], [2, 2]], device='cpu'),
+            torch.tensor([0, 16], device='cuda'),
+            torch.rand(1, 3, 2, 2, 2, 2, device='cuda'),
+            torch.rand(1, 3, 2, 2, 2, device='cuda'), 64)
+    with pytest.raises(RuntimeError, match='same device'):
+        _ops().sync_bn_forward_var(
+            torch.randn(2, 3, 4, device='cuda'), torch.zeros(3, device='cpu'))

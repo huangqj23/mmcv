@@ -95,6 +95,15 @@ class TestImageToTensor:
         results = TRANSFORMS.transform(results)
         assert results['img'].shape == (3, 224, 224)
 
+        # flipped image with negative strides (e.g. directly after RandomFlip)
+        img = np.arange(16 * 16 * 3, dtype=np.uint8).reshape(16, 16, 3)
+        flipped = img[:, ::-1, :]
+        results = TRANSFORMS.transform({'img': flipped})
+        assert results['img'].shape == (3, 16, 16)
+        assert torch.equal(
+            results['img'],
+            torch.from_numpy(np.ascontiguousarray(flipped)).permute(2, 0, 1))
+
     def test_repr(self):
         TRANSFORMS = ImageToTensor(['img'])
         TRANSFORMS_str = str(TRANSFORMS)

@@ -44,6 +44,10 @@ def _register():
         return grad_output.new_empty(grad_output.shape)
 
 
+def _to_3d(x: torch.Tensor) -> torch.Tensor:
+    return x.unsqueeze(-1) if x.dim() == 2 else x.flatten(start_dim=2)
+
+
 class SyncBatchNormFunction(Function):
 
     @staticmethod
@@ -63,23 +67,37 @@ class SyncBatchNormFunction(Function):
             stats_mode=stats_mode)
 
     @staticmethod
-    def forward(self, input: torch.Tensor, running_mean: torch.Tensor,
-                running_var: torch.Tensor, weight: torch.Tensor,
-                bias: torch.Tensor, momentum: float, eps: float, group: int,
-                group_size: int, stats_mode: str) -> torch.Tensor:
+    def forward(self, input: torch.Tensor,
+                running_mean: Optional[torch.Tensor],
+                running_var: Optional[torch.Tensor],
+                weight: Optional[torch.Tensor], bias: Optional[torch.Tensor],
+                momentum: float, eps: float, group: int, group_size: int,
+                stats_mode: str) -> torch.Tensor:
         self.momentum = momentum
         self.eps = eps
         self.group = group
         self.group_size = group_size
         self.stats_mode = stats_mode
 
-        assert isinstance(
-                   input, (torch.HalfTensor, torch.FloatTensor,
-                           torch.cuda.HalfTensor, torch.cuda.FloatTensor)), \
-               f'only support Half or Float Tensor, but {input.type()}'
+        assert input.dtype in (torch.half, torch.float), \
+            f'only support Half or Float Tensor, but {input.type()}'
         ext_loader.load()
-        input3d = input.contiguous().flatten(start_dim=2)
+        input3d = _to_3d(input.contiguous())
         num_channels = input3d.size(1)
+
+        # The kernel always scales, shifts and updates running statistics.
+        # Without affine parameters it gets the identity, without running
+        # statistics a scratch buffer.
+        def fill(value):
+            return torch.full((num_channels, ),
+                              value,
+                              dtype=torch.float,
+                              device=input3d.device)
+
+        weight = fill(1.) if weight is None else weight
+        bias = fill(0.) if bias is None else bias
+        running_mean = fill(0.) if running_mean is None else running_mean
+        running_var = fill(1.) if running_var is None else running_var
 
         # mean and var stay zeros when the input is empty
         mean = torch.zeros(
@@ -126,21 +144,42 @@ class SyncBatchNormFunction(Function):
             raise NotImplementedError
 
         # if the total batch size over all the ranks is zero,
-        # we should not update the statistics in the current batch
-        update_flag = total_batch.clamp(max=1)
-        momentum = float(update_flag) * self.momentum
-        # updates running_mean and running_var in place
-        output3d, norm, std = torch.ops.mmcv.sync_bn_forward_output(
-            input3d, mean, var, weight, bias, running_mean, running_var,
-            float(self.eps), momentum, self.group_size)
-        self.save_for_backward(norm, std, weight)
-        return output3d.view_as(input)
+        # we should not update the statistics in the current batch. A rank
+        # that has samples knows it is not; only an empty one has to read the
+        # total from the device
+        if batch_size == 0:
+            momentum = float(total_batch.clamp(max=1)) * self.momentum
+        if self.stats_mode == 'N' and self.group_size > 1:
+            # Update running stats with the global sample count total_batch * L
+            # instead of local batch_size * L * group_size, so ranks with
+            # unequal batch sizes stay synchronized and match BatchNorm.
+            output3d, norm, std = torch.ops.mmcv.sync_bn_forward_output(
+                input3d, mean, var, weight, bias, running_mean, running_var,
+                float(self.eps), 0.0, self.group_size)
+            if momentum > 0:
+                total_count = total_batch * input3d.size(2)
+                unbias = total_count / (total_count - 1).clamp(min=1)
+                running_mean.lerp_(mean, momentum)
+                running_var.lerp_(var * unbias, momentum)
+        else:
+            # updates running_mean and running_var in place
+            output3d, norm, std = torch.ops.mmcv.sync_bn_forward_output(
+                input3d, mean, var, weight, bias, running_mean, running_var,
+                float(self.eps), momentum, self.group_size)
+        self.save_for_backward(norm, std, weight, total_batch)
+        # Returning a view of an internal tensor from Function.forward forbids
+        # inplace ops (e.g. ReLU(inplace=True)) after this layer. When called
+        # with a 3D input (as SyncBatchNorm.forward does), output3d already has
+        # the right shape with no view; clone only for direct non-3D calls.
+        if input.dim() == 3:
+            return output3d
+        return output3d.view_as(input).clone()
 
     @staticmethod
     @once_differentiable
     def backward(self, grad_output: torch.Tensor) -> tuple:
-        norm, std, weight = self.saved_tensors
-        grad_output3d = grad_output.contiguous().flatten(start_dim=2)
+        norm, std, weight, total_batch = self.saved_tensors
+        grad_output3d = _to_3d(grad_output.contiguous())
         grad_weight = torch.zeros_like(weight)
         grad_bias = torch.zeros_like(weight)
 
@@ -153,18 +192,36 @@ class SyncBatchNormFunction(Function):
         if self.group_size > 1:
             dist.all_reduce(grad_weight, group=self.group)
             dist.all_reduce(grad_bias, group=self.group)
-            grad_weight /= self.group_size
-            grad_bias /= self.group_size
 
         if batch_size > 0:
+            if self.stats_mode == 'N' and self.group_size > 1:
+                # sync_bn_backward_data divides by local (batch_size * L), so
+                # scale by batch_size / total_batch to divide by global count.
+                scale = batch_size / total_batch.clamp(min=1)
+                gw_data = grad_weight * scale
+                gb_data = grad_bias * scale
+            elif self.group_size > 1:
+                gw_data = grad_weight / self.group_size
+                gb_data = grad_bias / self.group_size
+            else:
+                gw_data = grad_weight
+                gb_data = grad_bias
             grad_input = torch.ops.mmcv.sync_bn_backward_data(
-                grad_output3d, weight, grad_weight, grad_bias, norm,
-                std).view_as(grad_output)
+                grad_output3d, weight, gw_data, gb_data, norm,
+                std).reshape_as(grad_output)
         else:
             grad_input = torch.zeros_like(grad_output)
 
-        return grad_input, None, None, grad_weight, grad_bias, \
-            None, None, None, None, None
+        if self.group_size > 1:
+            grad_weight = grad_weight / self.group_size
+            grad_bias = grad_bias / self.group_size
+
+        # an affine-free layer passes no weight and bias; it gets no gradient
+        # for them
+        return (grad_input, None, None,
+                grad_weight if self.needs_input_grad[3] else None,
+                grad_bias if self.needs_input_grad[4] else None, None, None,
+                None, None, None)
 
 
 @MODELS.register_module(name='MMSyncBN')
@@ -270,10 +327,16 @@ class SyncBatchNorm(Module):
                     exponential_average_factor = self.momentum
 
         if self.training or not self.track_running_stats:
-            return SyncBatchNormFunction.apply(
-                input, self.running_mean, self.running_var, self.weight,
+            # the kernels take float16 and float32, and compute in float32;
+            # pass 3D input and view back outside Function.apply so inplace
+            # activations (e.g. ConvModule's ReLU) work without a copy
+            x = input.float() if input.dtype == torch.bfloat16 else input
+            x3d = _to_3d(x)
+            out3d = SyncBatchNormFunction.apply(
+                x3d, self.running_mean, self.running_var, self.weight,
                 self.bias, exponential_average_factor, self.eps, self.group,
                 self.group_size, self.stats_mode)
+            return out3d.view_as(input).to(input.dtype)
         else:
             return F.batch_norm(input, self.running_mean, self.running_var,
                                 self.weight, self.bias, False,

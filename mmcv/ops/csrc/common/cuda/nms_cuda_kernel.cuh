@@ -60,7 +60,7 @@ __global__ static void nms_cuda(const int n_boxes, const float iou_threshold,
           t |= 1ULL << i;
         }
       }
-      dev_mask[cur_box_idx * gridDim.y + col_start] = t;
+      dev_mask[cur_box_idx * blocks + col_start] = t;
     }
   }
 }

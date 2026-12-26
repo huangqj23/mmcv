@@ -27,12 +27,15 @@ Tensor deform_roi_pool_forward(const Tensor &input_, const Tensor &rois_,
                                double gamma) {
   TORCH_CHECK(rois_.dim() == 2 && rois_.size(1) == 5,
               "deform_roi_pool: rois must be (idx, x1, y1, x2, y2)");
+  CHECK_SAME_DEVICE(input_, rois_);
+  CHECK_SAME_DEVICE_OPT(input_, offset_);
   at::DeviceGuard guard(input_.device());
   const Tensor input = input_.contiguous(), rois = rois_.contiguous(),
                offset = offset_or_empty(offset_, input);
   Tensor output = at::zeros(
       {rois.size(0), input.size(1), pooled_height, pooled_width},
       input.options());
+  if (output.numel() == 0) return output;
   DeformRoIPoolForwardCUDAKernelLauncher(input, rois, offset, output,
                                          pooled_height, pooled_width,
                                          spatial_scale, sampling_ratio, gamma);
@@ -45,12 +48,16 @@ std::tuple<Tensor, Tensor> deform_roi_pool_backward(
     const std::optional<Tensor> &offset_, int64_t pooled_height,
     int64_t pooled_width, double spatial_scale, int64_t sampling_ratio,
     double gamma) {
+  CHECK_SAME_DEVICE(grad_output_, input_);
+  CHECK_SAME_DEVICE(grad_output_, rois_);
+  CHECK_SAME_DEVICE_OPT(grad_output_, offset_);
   at::DeviceGuard guard(input_.device());
   const Tensor grad_output = grad_output_.contiguous(),
                input = input_.contiguous(), rois = rois_.contiguous(),
                offset = offset_or_empty(offset_, input);
   Tensor grad_input = at::zeros_like(input);
   Tensor grad_offset = at::zeros_like(offset);
+  if (grad_output.numel() == 0) return {grad_input, grad_offset};
   DeformRoIPoolBackwardCUDAKernelLauncher(
       grad_output, input, rois, offset, grad_input, grad_offset, pooled_height,
       pooled_width, spatial_scale, sampling_ratio, gamma);

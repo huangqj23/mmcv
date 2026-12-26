@@ -59,6 +59,37 @@
     <img src="https://user-images.githubusercontent.com/25839884/219026120-ba71e48b-6e94-4bd4-b4e9-b7d175b5e362.png" width="3%" alt="" /></a>
 </div>
 
+## nv 分支说明
+
+本分支是 mmcv 2.2 的精简版，**只支持 NVIDIA GPU 和 CPU**。本页其余部分是上游 mmcv 的说明，与下面不一致时，以下面为准。
+
+- **环境要求**：Python 3.10+，torch 2.6 及以上，`mmengine>=0.8`。CI 针对 torch 2.6（CUDA 12.4）、2.8（CUDA 12.8）、2.15（CUDA 13.2）编译 CUDA 算子，并在 CPU 上运行测试。不支持 MLU、NPU、MPS、ROCm。
+- **mmengine**：官方版本可以直接用。torch 2.6 起 `torch.load` 默认 `weights_only=True`，官方 mmengine 加载含有非张量内容的 checkpoint 时可能失败，[这个 fork](https://github.com/huangqj23/mmengine/tree/industrial) 已做适配。
+- **源码编译**（环境里要先装好 torch）：
+
+  ```bash
+  git clone -b nv https://github.com/huangqj23/mmcv.git && cd mmcv
+  pip install setuptools wheel ninja psutil
+  pip install -v --no-build-isolation .
+  ```
+
+  torch 能检测到 GPU 时会编译 CUDA 算子，这时需要 `nvcc`，其 CUDA 主版本要与 torch 一致。编译用到的环境变量：
+
+  | 变量                   | 作用                                                   |
+  | ---------------------- | ------------------------------------------------------ |
+  | `FORCE_CUDA=1`         | 在没有 GPU 的机器上编译 CUDA 算子（CI、制作镜像）      |
+  | `MMCV_WITH_OPS=0`      | 编译不含任何编译算子的 `mmcv-lite`                     |
+  | `TORCH_CUDA_ARCH_LIST` | 要编译的 GPU 架构，例如 `7.5;8.9`                      |
+  | `MAX_JOBS`             | 并行编译的进程数，内存不够时调小                       |
+  | `MMCV_LOCAL_VERSION`   | 版本号后缀，用来区分对应不同 torch 版本的 wheel        |
+
+- **预编译包**：推送 `v2.2.0-nv.1` 这样的 tag 后，CI 会把 wheel 发布到 [Releases](https://github.com/huangqj23/mmcv/releases)，每个 torch / CUDA 版本一个，适用于 Python 3.10 及以上的所有版本。从已有的发布安装：
+
+  ```bash
+  pip install mmcv==2.2.0+nv.1.cu124.torch2.6 \
+      -f https://github.com/huangqj23/mmcv/releases/expanded_assets/v2.2.0-nv.1
+  ```
+
 ## Highlights
 
 OpenMMLab 团队于 2022 年 9 月 1 日在世界人工智能大会发布了新一代训练引擎 [MMEngine](https://github.com/open-mmlab/mmengine)，它是一个用于训练深度学习模型的基础库。相比于 MMCV，它提供了更高级且通用的训练器、接口更加统一的开放架构以及可定制化程度更高的训练流程。

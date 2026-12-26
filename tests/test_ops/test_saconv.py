@@ -45,3 +45,16 @@ def test_sacconv():
     refer_conv = nn.Conv2d(4, 4, kernel_size=3, padding=1, groups=2)
     refer_out = refer_conv(x)
     assert group_sac_out.shape == refer_out.shape
+
+
+def test_saconv_validation_and_state():
+    import pytest
+    with pytest.raises(ValueError, match='kernel_size'):
+        SAConv2d(3, 5, kernel_size=5, padding=2, use_deform=True)
+
+    # failed forward must not corrupt padding / dilation
+    conv = SAConv2d(4, 4, kernel_size=3, padding=1, dilation=1)
+    with pytest.raises(RuntimeError):
+        conv(torch.randn(1, 99, 8, 8))
+    assert conv.padding == (1, 1) and conv.dilation == (1, 1)
+    assert conv(torch.randn(1, 4, 8, 8)).shape == (1, 4, 8, 8)

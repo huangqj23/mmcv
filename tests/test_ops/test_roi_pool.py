@@ -102,3 +102,22 @@ class TestRoiPool:
     ])
     def test_roipool_allclose(self, device, dtype):
         self._test_roipool_allclose(device, dtype)
+
+    @pytest.mark.skipif(not IS_CUDA_AVAILABLE, reason='requires CUDA support')
+    def test_roipool_empty_and_malformed_rois(self):
+        from mmcv.ops import roi_pool
+        x = torch.randn(2, 3, 8, 8, device='cuda', requires_grad=True)
+        rois = torch.empty((0, 5), device='cuda')
+        out = roi_pool(x, rois, (2, 2), 1.0)
+        assert out.shape == (0, 3, 2, 2)
+        out.sum().backward()
+        assert torch.equal(x.grad, torch.zeros_like(x))
+
+        # malformed RoI (x2 < x1, y2 < y1) must output 0 and not leak grad
+        # into pixel (0, 0)
+        x2 = torch.full((1, 1, 8, 8), 5., device='cuda', requires_grad=True)
+        bad_roi = torch.tensor([[0., 5., 5., 1., 1.]], device='cuda')
+        out2 = roi_pool(x2, bad_roi, (2, 2), 1.0)
+        assert torch.equal(out2, torch.zeros_like(out2))
+        out2.sum().backward()
+        assert torch.equal(x2.grad, torch.zeros_like(x2))

@@ -19,11 +19,14 @@ void MaskedCol2imForwardCUDAKernelLauncher(const Tensor bottom_data,
 Tensor masked_im2col_forward(const Tensor &im_, const Tensor &mask_h_idx_,
                              const Tensor &mask_w_idx_, int64_t kernel_h,
                              int64_t kernel_w, int64_t pad_h, int64_t pad_w) {
+  CHECK_SAME_DEVICE(im_, mask_h_idx_);
+  CHECK_SAME_DEVICE(im_, mask_w_idx_);
   at::DeviceGuard guard(im_.device());
   const Tensor im = im_.contiguous(), mask_h_idx = mask_h_idx_.contiguous(),
                mask_w_idx = mask_w_idx_.contiguous();
   Tensor col = at::zeros(
       {im.size(1) * kernel_h * kernel_w, mask_h_idx.size(0)}, im.options());
+  if (col.numel() == 0) return col;
   MaskedIm2colForwardCUDAKernelLauncher(im, mask_h_idx, mask_w_idx, col,
                                         kernel_h, kernel_w, pad_h, pad_w);
   return col;
@@ -33,10 +36,13 @@ Tensor masked_im2col_forward(const Tensor &im_, const Tensor &mask_h_idx_,
 Tensor masked_col2im_forward(const Tensor &col_, const Tensor &mask_h_idx_,
                              const Tensor &mask_w_idx_, int64_t height,
                              int64_t width, int64_t channels) {
+  CHECK_SAME_DEVICE(col_, mask_h_idx_);
+  CHECK_SAME_DEVICE(col_, mask_w_idx_);
   at::DeviceGuard guard(col_.device());
   const Tensor col = col_.contiguous(), mask_h_idx = mask_h_idx_.contiguous(),
                mask_w_idx = mask_w_idx_.contiguous();
   Tensor im = at::zeros({1, channels, height, width}, col.options());
+  if (mask_h_idx.numel() == 0 || im.numel() == 0) return im;
   MaskedCol2imForwardCUDAKernelLauncher(col, mask_h_idx, mask_w_idx, im, height,
                                         width, channels);
   return im;

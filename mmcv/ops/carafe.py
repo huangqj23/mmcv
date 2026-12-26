@@ -68,6 +68,7 @@ def _register():
             lambda ctx, grad, backward=backward: backward(ctx, grad) +
             (None, ) * 3,
             setup_context=_setup_context)
+        ext_loader.not_differentiable(f'mmcv::{name}_backward')
 
 
 class CARAFENaiveFunction(Function):

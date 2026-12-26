@@ -1,11 +1,15 @@
 // Copyright (c) OpenMMLab. All rights reserved
+#include <ATen/Parallel.h>
+
+#include <cmath>
+
 #include "pytorch_cpp_helper.hpp"
 
 template <typename T>
 T dmcn_im2col_bilinear_cpu(const T *input, const int data_width,
                            const int height, const int width, T h, T w) {
-  int h_low = floorf(h);
-  int w_low = floorf(w);
+  int h_low = std::floor(static_cast<double>(h));
+  int w_low = std::floor(static_cast<double>(w));
   int h_high = h_low + 1;
   int w_high = w_low + 1;
 
@@ -40,8 +44,8 @@ T dmcn_get_gradient_weight_cpu(T argmax_h, T argmax_w, const int h, const int w,
     return 0;
   }
 
-  int argmax_h_low = floorf(argmax_h);
-  int argmax_w_low = floorf(argmax_w);
+  int argmax_h_low = std::floor(static_cast<double>(argmax_h));
+  int argmax_w_low = std::floor(static_cast<double>(argmax_w));
   int argmax_h_high = argmax_h_low + 1;
   int argmax_w_high = argmax_w_low + 1;
 
@@ -67,8 +71,8 @@ T dmcn_get_coordinate_weight_cpu(T argmax_h, T argmax_w, const int height,
     return 0;
   }
 
-  int argmax_h_low = floorf(argmax_h);
-  int argmax_w_low = floorf(argmax_w);
+  int argmax_h_low = std::floor(static_cast<double>(argmax_h));
+  int argmax_w_low = std::floor(static_cast<double>(argmax_w));
   int argmax_h_high = argmax_h_low + 1;
   int argmax_w_high = argmax_w_low + 1;
 
@@ -114,7 +118,7 @@ void modulated_deformable_im2col_cpu_kernel(
     const int channel_per_deformable_group, const int batch_size,
     const int num_channels, const int deformable_group, const int height_col,
     const int width_col, T *data_col) {
-  for (int index = 0; index < n; index++) {
+  const auto sample = [&](const int index) {
     // index index of output matrix
     const int w_col = index % width_col;
     const int h_col = (index / width_col) % height_col;
@@ -163,7 +167,14 @@ void modulated_deformable_im2col_cpu_kernel(
         data_col_ptr += batch_size * height_col * width_col;
       }
     }
-  }
+  };
+
+  // each index writes its own elements of data_col
+  const int64_t grain = std::max<int64_t>(
+      1, at::internal::GRAIN_SIZE / std::max(1, kernel_h * kernel_w));
+  at::parallel_for(0, n, grain, [&](int64_t begin, int64_t end) {
+    for (int64_t index = begin; index < end; index++) sample(index);
+  });
 }
 
 template <typename T>
@@ -215,8 +226,9 @@ void modulated_deformable_col2im_cpu_kernel(
     for (int dy = -2; dy <= 2; dy++) {
       for (int dx = -2; dx <= 2; dx++) {
         if (cur_h + dy >= 0 && cur_h + dy < height && cur_w + dx >= 0 &&
-            cur_w + dx < width && abs(cur_inv_h_data - (cur_h + dy)) < 1 &&
-            abs(cur_inv_w_data - (cur_w + dx)) < 1) {
+            cur_w + dx < width &&
+            std::abs(static_cast<double>(cur_inv_h_data) - (cur_h + dy)) < 1 &&
+            std::abs(static_cast<double>(cur_inv_w_data) - (cur_w + dx)) < 1) {
           int cur_bottom_grad_pos =
               ((b * channels + c) * height + cur_h + dy) * width + cur_w + dx;
           T weight = dmcn_get_gradient_weight_cpu(cur_inv_h_data,

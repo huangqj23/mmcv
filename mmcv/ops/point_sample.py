@@ -63,14 +63,10 @@ def bilinear_grid_sample(im: Tensor,
     x0, x1, y0, y1 = x0 + 1, x1 + 1, y0 + 1, y1 + 1
 
     # Clip coordinates to padded image size
-    x0 = torch.where(x0 < 0, torch.tensor(0), x0)
-    x0 = torch.where(x0 > padded_w - 1, torch.tensor(padded_w - 1), x0)
-    x1 = torch.where(x1 < 0, torch.tensor(0), x1)
-    x1 = torch.where(x1 > padded_w - 1, torch.tensor(padded_w - 1), x1)
-    y0 = torch.where(y0 < 0, torch.tensor(0), y0)
-    y0 = torch.where(y0 > padded_h - 1, torch.tensor(padded_h - 1), y0)
-    y1 = torch.where(y1 < 0, torch.tensor(0), y1)
-    y1 = torch.where(y1 > padded_h - 1, torch.tensor(padded_h - 1), y1)
+    x0 = x0.clamp(0, padded_w - 1)
+    x1 = x1.clamp(0, padded_w - 1)
+    y0 = y0.clamp(0, padded_h - 1)
+    y1 = y1.clamp(0, padded_h - 1)
 
     im_padded = im_padded.view(n, c, -1)
 
@@ -300,26 +296,43 @@ class SimpleRoIAlign(nn.Module):
     def forward(self, features: Tensor, rois: Tensor) -> Tensor:
         num_imgs = features.size(0)
         num_rois = rois.size(0)
+        channels = features.size(1)
+        if num_rois == 0:
+            return (features.sum() * 0).expand(0, channels,
+                                               *self.output_size).clone()
+
         rel_roi_points = generate_grid(
             num_rois, self.output_size, device=rois.device)
 
         point_feats = []
+        roi_order = []
+        batch_inds = rois[:, 0].long()
         for batch_ind in range(num_imgs):
             # unravel batch dim
             feat = features[batch_ind].unsqueeze(0)
-            inds = (rois[:, 0].long() == batch_ind)
-            if inds.any():
+            inds = (batch_inds == batch_ind).nonzero(as_tuple=False).squeeze(1)
+            if inds.numel() > 0:
                 rel_img_points = rel_roi_point_to_rel_img_point(
                     rois[inds], rel_roi_points[inds], feat,
-                    self.spatial_scale).unsqueeze(0)
+                    self.spatial_scale).unsqueeze(0).to(feat.dtype)
                 point_feat = point_sample(
                     feat, rel_img_points, align_corners=not self.aligned)
                 point_feat = point_feat.squeeze(0).transpose(0, 1)
                 point_feats.append(point_feat)
+                roi_order.append(inds)
 
+        if not point_feats:
+            raise ValueError(
+                f'SimpleRoIAlign: no RoI batch index in [0, {num_imgs})')
         point_feats_t = torch.cat(point_feats, dim=0)
+        if point_feats_t.size(0) != num_rois:
+            raise ValueError(
+                f'SimpleRoIAlign: RoI batch index out of range [0, {num_imgs})'
+            )
+        order = torch.cat(roi_order, dim=0)
+        inv_order = torch.argsort(order)
+        point_feats_t = point_feats_t[inv_order]
 
-        channels = features.size(1)
         roi_feats = point_feats_t.reshape(num_rois, channels,
                                           *self.output_size)
 
@@ -327,6 +340,6 @@ class SimpleRoIAlign(nn.Module):
 
     def __repr__(self) -> str:
         format_str = self.__class__.__name__
-        format_str += '(output_size={}, spatial_scale={}'.format(
+        format_str += '(output_size={}, spatial_scale={})'.format(
             self.output_size, self.spatial_scale)
         return format_str

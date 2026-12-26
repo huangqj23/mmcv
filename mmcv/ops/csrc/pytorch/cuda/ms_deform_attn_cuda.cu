@@ -38,10 +38,7 @@ void ms_deformable_im2col_cuda(cudaStream_t stream, const scalar_t *data_value,
           data_sampling_loc, data_attn_weight, batch_size, spatial_size,
           num_heads, channels, num_levels, num_query, num_point, data_col);
 
-  cudaError_t err = cudaGetLastError();
-  if (err != cudaSuccess) {
-    printf("error in ms_deformable_im2col_cuda: %s\n", cudaGetErrorString(err));
-  }
+  AT_CUDA_CHECK(cudaGetLastError());
 }
 
 template <typename scalar_t>
@@ -200,10 +197,7 @@ void ms_deformable_col2im_cuda(
         }
     }
   }
-  cudaError_t err = cudaGetLastError();
-  if (err != cudaSuccess) {
-    printf("error in ms_deformable_col2im_cuda: %s\n", cudaGetErrorString(err));
-  }
+  AT_CUDA_CHECK(cudaGetLastError());
 }
 
 at::Tensor ms_deform_attn_cuda_forward(const at::Tensor &value,
@@ -239,13 +233,16 @@ at::Tensor ms_deform_attn_cuda_forward(const at::Tensor &value,
   const int num_query = sampling_loc.size(1);
   const int num_point = sampling_loc.size(4);
 
-  const int im2col_step_ = std::min(batch, im2col_step);
-
-  TORCH_CHECK(batch % im2col_step_ == 0, "batch(%d) must divide im2col_step(%d)",
-             batch, im2col_step_);
-
   auto output =
       at::zeros({batch, num_query, num_heads, channels}, value.options());
+  if (batch == 0 || num_query == 0 || num_heads == 0 || channels == 0) {
+    return output.view({batch, num_query, num_heads * channels});
+  }
+
+  const int im2col_step_ = std::min(batch, im2col_step);
+
+  TORCH_CHECK(im2col_step_ > 0 && batch % im2col_step_ == 0, "batch(", batch,
+              ") must divide im2col_step(", im2col_step_, ")");
 
   const int batch_n = im2col_step_;
   auto output_n = output.view(
@@ -312,10 +309,14 @@ void ms_deform_attn_cuda_backward(
   const int num_query = sampling_loc.size(1);
   const int num_point = sampling_loc.size(4);
 
+  if (batch == 0 || num_query == 0 || num_heads == 0 || channels == 0) {
+    return;
+  }
+
   const int im2col_step_ = std::min(batch, im2col_step);
 
-  TORCH_CHECK(batch % im2col_step_ == 0, "batch(%d) must divide im2col_step(%d)",
-             batch, im2col_step_);
+  TORCH_CHECK(im2col_step_ > 0 && batch % im2col_step_ == 0, "batch(", batch,
+              ") must divide im2col_step(", im2col_step_, ")");
 
   const int batch_n = im2col_step_;
   auto per_value_size = spatial_size * num_heads * channels;

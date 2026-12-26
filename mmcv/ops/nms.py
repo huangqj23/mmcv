@@ -24,6 +24,11 @@ def _register():
                                                  dtype=torch.long))
 
 
+def _as_float(x: Tensor) -> Tensor:
+    """The NMS kernels read boxes as float32."""
+    return x if x.dtype == torch.float else x.float()
+
+
 # This function is modified from: https://github.com/pytorch/vision/
 def _nms_inds(bboxes: Tensor, scores: Tensor, iou_threshold: float,
               offset: int, score_threshold: float, max_num: int) -> Tensor:
@@ -34,8 +39,9 @@ def _nms_inds(bboxes: Tensor, scores: Tensor, iou_threshold: float,
         valid_inds = torch.nonzero(valid_mask, as_tuple=False).squeeze(dim=1)
 
     ext_loader.load()
-    inds = torch.ops.mmcv.nms(bboxes, scores, float(iou_threshold),
-                              int(offset))
+    # the scores are only sorted, in their own precision
+    inds = torch.ops.mmcv.nms(
+        _as_float(bboxes), scores, float(iou_threshold), int(offset))
 
     if max_num > 0:
         inds = inds[:max_num]
@@ -63,10 +69,11 @@ class SoftNMSop(torch.autograd.Function):
                 offset: int) -> Tuple[Tensor, Tensor]:
         ext_loader.load()
         # soft-NMS only has a CPU kernel
-        return torch.ops.mmcv.softnms(boxes.cpu(), scores.cpu(),
-                                      float(iou_threshold), float(sigma),
-                                      float(min_score), int(method),
-                                      int(offset))
+        dets, inds = torch.ops.mmcv.softnms(
+            _as_float(boxes.cpu()), _as_float(scores.cpu()),
+            float(iou_threshold), float(sigma), float(min_score), int(method),
+            int(offset))
+        return dets.to(boxes.dtype), inds
 
     @staticmethod
     def symbolic(g, boxes, scores, iou_threshold, sigma, min_score, method,
@@ -217,6 +224,11 @@ def soft_nms(boxes: array_like_type,
         return dets.to(device=boxes.device), inds.to(device=boxes.device)
 
 
+# what ``type`` of an ``nms_cfg`` may name; other functions are given as the
+# function itself or as its import path
+_NMS_OPS = {'nms': nms, 'soft_nms': soft_nms}
+
+
 def batched_nms(boxes: Tensor,
                 scores: Tensor,
                 idxs: Tensor,
@@ -271,13 +283,29 @@ def batched_nms(boxes: Tensor,
         boxes = boxes[inds]
         return torch.cat([boxes, scores[:, None]], -1), inds
 
+    # no box left after score filtering; boxes.max() below needs one
+    if boxes.shape[0] == 0:
+        return (torch.cat([boxes, scores[:, None]],
+                          -1), idxs.new_zeros((0, ), dtype=torch.long))
+
+    if boxes.dtype in (torch.half, torch.bfloat16):
+        # too coarse for the class offsets that are added to the boxes below
+        dets, keep = batched_nms(boxes.float(), scores, idxs, nms_cfg,
+                                 class_agnostic)
+        return dets.to(torch.result_type(boxes, scores)), keep
+
     nms_cfg_ = nms_cfg.copy()
     class_agnostic = nms_cfg_.pop('class_agnostic', class_agnostic)
     if class_agnostic:
         boxes_for_nms = boxes
     else:
         max_coordinate = boxes.max()
-        offsets = idxs.to(boxes) * (max_coordinate + torch.tensor(1).to(boxes))
+        min_coordinate = boxes.min()
+        # Span (max - min) + 1 + offset separates distinct classes even when
+        # box coordinates are negative or offset == 1.
+        coord_range = (
+            max_coordinate - min_coordinate + 1 + nms_cfg_.get('offset', 0))
+        offsets = idxs.to(boxes) * coord_range.to(boxes)
         boxes_for_nms = boxes + offsets[:, None]
 
     nms_op = nms_cfg_.pop('type', 'nms')
@@ -286,12 +314,17 @@ def batched_nms(boxes: Tensor,
             # an import path such as 'mmcv.ops.nms' comes from a dumped
             # pure-Python config whose ``type`` was the function itself
             nms_op = get_object_from_string(nms_op)
+        elif nms_op in _NMS_OPS:
+            nms_op = _NMS_OPS[nms_op]
         else:
-            nms_op = eval(nms_op)
+            raise ValueError(
+                f'unknown nms type {nms_op!r}; use one of {list(_NMS_OPS)}, '
+                'a function or its import path')
 
     split_thr = nms_cfg_.pop('split_thr', 10000)
-    # Won't split to multiple nms nodes when exporting to onnx
-    if boxes_for_nms.shape[0] < split_thr:
+    # Won't split to multiple nms nodes when exporting to onnx, and never
+    # split by class index when class_agnostic is True.
+    if boxes_for_nms.shape[0] < split_thr or class_agnostic:
         dets, keep = nms_op(boxes_for_nms, scores, **nms_cfg_)
         boxes = boxes[keep]
 
@@ -302,8 +335,10 @@ def batched_nms(boxes: Tensor,
         total_mask = scores.new_zeros(scores.size(), dtype=torch.bool)
         # Some type of nms would reweight the score, such as SoftNMS
         scores_after_nms = scores.new_zeros(scores.size())
-        for id in torch.unique(idxs):
-            mask = (idxs == id).nonzero(as_tuple=False).view(-1)
+        # the box indices of each class, in their original order (stable)
+        sorted_idxs, order = idxs.sort(stable=True)
+        counts = sorted_idxs.unique_consecutive(return_counts=True)[1]
+        for mask in order.split(counts.tolist()):
             dets, keep = nms_op(boxes_for_nms[mask], scores[mask], **nms_cfg_)
             total_mask[mask[keep]] = True
             # dets is float32 (the kernels take float32 boxes) even when the
@@ -353,7 +388,8 @@ def nms_match(dets: array_like_type,
             dets_t = torch.from_numpy(dets)
         ext_loader.load()
         # one int64 index tensor per group; the kernel is CPU only
-        matched = torch.ops.mmcv.nms_match(dets_t, float(iou_threshold))
+        matched = torch.ops.mmcv.nms_match(
+            _as_float(dets_t), float(iou_threshold))
 
     if isinstance(dets, Tensor):
         return [m.to(dets.device) for m in matched]

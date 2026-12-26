@@ -4,6 +4,7 @@ from mmengine.utils import digit_version
 from torch import Tensor, nn
 
 _mode_dict = {'top': 0, 'bottom': 1, 'left': 2, 'right': 3}
+_HAS_CUMMAX = digit_version(torch.__version__) >= digit_version('1.5.0')
 
 
 def _corner_pool(x: Tensor, dim: int, flip: bool) -> Tensor:
@@ -71,8 +72,8 @@ class CornerPool(nn.Module):
         self.mode = mode
 
     def forward(self, x: Tensor) -> Tensor:
-        if digit_version(torch.__version__) >= digit_version('1.5.0'):
-            dim, flip = self.cummax_dim_flip[self.mode]
+        dim, flip = self.cummax_dim_flip[self.mode]
+        if _HAS_CUMMAX:
             if flip:
                 x = x.flip(dim)
             pool_tensor, _ = torch.cummax(x, dim=dim)
@@ -80,5 +81,4 @@ class CornerPool(nn.Module):
                 pool_tensor = pool_tensor.flip(dim)
             return pool_tensor
         else:
-            dim, flip = self.cummax_dim_flip[self.mode]
             return _corner_pool(x, dim, flip)

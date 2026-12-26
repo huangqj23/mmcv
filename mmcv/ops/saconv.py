@@ -4,8 +4,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from mmengine.model import constant_init
 from mmengine.registry import MODELS
-from mmengine.utils import digit_version
-from mmengine.utils.dl_utils import TORCH_VERSION
 
 from mmcv.cnn import ConvAWS2d
 from mmcv.ops.deform_conv import deform_conv2d
@@ -66,6 +64,9 @@ class SAConv2d(ConvAWS2d):
         self.post_context = nn.Conv2d(
             self.out_channels, self.out_channels, kernel_size=1, bias=True)
         if self.use_deform:
+            if self.kernel_size != (3, 3):
+                raise ValueError('SAConv2d with use_deform=True only supports '
+                                 f'kernel_size=(3, 3), got {self.kernel_size}')
             self.offset_s = nn.Conv2d(
                 self.in_channels,
                 18,
@@ -111,34 +112,20 @@ class SAConv2d(ConvAWS2d):
             out_s = deform_conv2d(x, offset, weight, self.stride, self.padding,
                                   self.dilation, self.groups, 1)
         else:
-            if digit_version(TORCH_VERSION) < digit_version('1.5.0'):
-                out_s = super().conv2d_forward(x, weight)
-            elif digit_version(TORCH_VERSION) >= digit_version('1.8.0'):
-                # bias is a required argument of _conv_forward in torch 1.8.0
-                out_s = super()._conv_forward(x, weight, zero_bias)
-            else:
-                out_s = super()._conv_forward(x, weight)
-        ori_p = self.padding
-        ori_d = self.dilation
-        self.padding = tuple(3 * p for p in self.padding)
-        self.dilation = tuple(3 * d for d in self.dilation)
+            out_s = F.conv2d(x, weight, zero_bias, self.stride, self.padding,
+                             self.dilation, self.groups)
+        pad_l = tuple(3 * p for p in self.padding)
+        dil_l = tuple(3 * d for d in self.dilation)
         weight = weight + self.weight_diff
         if self.use_deform:
             offset = self.offset_l(avg_x)
-            out_l = deform_conv2d(x, offset, weight, self.stride, self.padding,
-                                  self.dilation, self.groups, 1)
+            out_l = deform_conv2d(x, offset, weight, self.stride, pad_l, dil_l,
+                                  self.groups, 1)
         else:
-            if digit_version(TORCH_VERSION) < digit_version('1.5.0'):
-                out_l = super().conv2d_forward(x, weight)
-            elif digit_version(TORCH_VERSION) >= digit_version('1.8.0'):
-                # bias is a required argument of _conv_forward in torch 1.8.0
-                out_l = super()._conv_forward(x, weight, zero_bias)
-            else:
-                out_l = super()._conv_forward(x, weight)
+            out_l = F.conv2d(x, weight, zero_bias, self.stride, pad_l, dil_l,
+                             self.groups)
 
         out = switch * out_s + (1 - switch) * out_l
-        self.padding = ori_p
-        self.dilation = ori_d
         # post-context
         avg_x = F.adaptive_avg_pool2d(out, output_size=1)
         avg_x = self.post_context(avg_x)

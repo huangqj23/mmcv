@@ -9,8 +9,7 @@ void SigmoidFocalLossForwardCUDAKernelLauncher(Tensor input, Tensor target,
                                                const float alpha) {
   int output_size = output.numel();
   int num_classes = input.size(1);
-  TORCH_CHECK(target.max().item<int64_t>() <= (int64_t)num_classes,
-             "target label should smaller or equal than num classes");
+  // the labels are checked on the device, in focal_loss.cpp
   at::cuda::CUDAGuard device_guard(input.device());
   cudaStream_t stream = at::cuda::getCurrentCUDAStream();
   AT_DISPATCH_FLOATING_TYPES_AND_HALF(
@@ -18,7 +17,8 @@ void SigmoidFocalLossForwardCUDAKernelLauncher(Tensor input, Tensor target,
         sigmoid_focal_loss_forward_cuda_kernel<scalar_t>
             <<<GET_BLOCKS(output_size), THREADS_PER_BLOCK, 0, stream>>>(
                 output_size, input.data_ptr<scalar_t>(),
-                target.data_ptr<int64_t>(), weight.data_ptr<scalar_t>(),
+                target.data_ptr<int64_t>(),
+                weight.numel() > 0 ? weight.data_ptr<scalar_t>() : nullptr,
                 output.data_ptr<scalar_t>(), gamma, alpha, num_classes);
       });
 
@@ -40,7 +40,8 @@ void SigmoidFocalLossBackwardCUDAKernelLauncher(Tensor input, Tensor target,
         sigmoid_focal_loss_backward_cuda_kernel<scalar_t>
             <<<GET_BLOCKS(output_size), THREADS_PER_BLOCK, 0, stream>>>(
                 output_size, input.data_ptr<scalar_t>(),
-                target.data_ptr<int64_t>(), weight.data_ptr<scalar_t>(),
+                target.data_ptr<int64_t>(),
+                weight.numel() > 0 ? weight.data_ptr<scalar_t>() : nullptr,
                 grad_input.data_ptr<scalar_t>(), gamma, alpha, num_classes);
       });
 
@@ -53,9 +54,7 @@ void SoftmaxFocalLossForwardCUDAKernelLauncher(Tensor softmax, Tensor target,
                                                const float alpha) {
   int output_size = output.numel();
   int num_classes = softmax.size(1);
-
-  TORCH_CHECK(target.max().item<int64_t>() <= (int64_t)num_classes,
-             "target label should smaller or equal than num classes");
+  // the labels are checked on the device, in focal_loss.cpp
   at::cuda::CUDAGuard device_guard(softmax.device());
   cudaStream_t stream = at::cuda::getCurrentCUDAStream();
   AT_DISPATCH_FLOATING_TYPES_AND_HALF(
@@ -63,7 +62,8 @@ void SoftmaxFocalLossForwardCUDAKernelLauncher(Tensor softmax, Tensor target,
         softmax_focal_loss_forward_cuda_kernel<scalar_t>
             <<<GET_BLOCKS(output_size), THREADS_PER_BLOCK, 0, stream>>>(
                 output_size, softmax.data_ptr<scalar_t>(),
-                target.data_ptr<int64_t>(), weight.data_ptr<scalar_t>(),
+                target.data_ptr<int64_t>(),
+                weight.numel() > 0 ? weight.data_ptr<scalar_t>() : nullptr,
                 output.data_ptr<scalar_t>(), gamma, alpha, num_classes);
       });
 
@@ -88,7 +88,8 @@ void SoftmaxFocalLossBackwardCUDAKernelLauncher(Tensor softmax, Tensor target,
         softmax_focal_loss_backward_cuda1_kernel<scalar_t>
             <<<GET_BLOCKS(output_size), THREADS_PER_BLOCK, 0, stream>>>(
                 output_size, softmax.data_ptr<scalar_t>(),
-                target.data_ptr<int64_t>(), weight.data_ptr<scalar_t>(),
+                target.data_ptr<int64_t>(),
+                weight.numel() > 0 ? weight.data_ptr<scalar_t>() : nullptr,
                 buff.data_ptr<scalar_t>(), gamma, alpha, num_classes);
       });
 

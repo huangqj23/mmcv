@@ -52,6 +52,7 @@ def _register():
         'mmcv::ms_deform_attn_forward',
         _backward,
         setup_context=_setup_context)
+    ext_loader.not_differentiable('mmcv::ms_deform_attn_backward')
 
 
 def _ms_deform_attn_args(value, value_spatial_shapes, value_level_start_index,

@@ -52,6 +52,7 @@ def _register():
 
     torch.library.register_autograd(
         'mmcv::roi_pool_forward', _backward, setup_context=_setup_context)
+    ext_loader.not_differentiable('mmcv::roi_pool_backward')
 
 
 class RoIPoolFunction(Function):

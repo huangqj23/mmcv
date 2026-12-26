@@ -60,6 +60,7 @@ def _register():
 
     torch.library.register_autograd(
         'mmcv::roi_align_forward', _backward, setup_context=_setup_context)
+    ext_loader.not_differentiable('mmcv::roi_align_backward')
 
 
 class RoIAlignFunction(Function):

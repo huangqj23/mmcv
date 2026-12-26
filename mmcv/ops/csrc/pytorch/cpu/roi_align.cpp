@@ -4,6 +4,8 @@
 #include <ATen/ATen.h>
 #include <ATen/TensorUtils.h>
 
+#include <ATen/Parallel.h>
+
 #include "pytorch_cpp_helper.hpp"
 
 // implementation taken from Caffe2
@@ -116,9 +118,7 @@ void ROIAlignForward(const int nthreads, const T* input, const T* rois,
                      const int width) {
   int n_rois = nthreads / channels / pooled_width / pooled_height;
   // (n, c, ph, pw) is an element in the pooled output
-  // can be parallelized using omp
-  // #pragma omp parallel for num_threads(32)
-  for (int n = 0; n < n_rois; n++) {
+  const auto pool_roi = [&](const int n) {
     int index_n = n * channels * pooled_width * pooled_height;
 
     const T* offset_rois = rois + n * 5;
@@ -135,7 +135,7 @@ void ROIAlignForward(const int nthreads, const T* input, const T* rois,
     T roi_height = roi_end_h - roi_start_h;
     if (aligned) {
       TORCH_CHECK(roi_width >= 0 && roi_height >= 0,
-                 "ROIs in ROIAlign cannot have non-negative size!");
+                  "ROIs in ROIAlign cannot have negative size!");
     } else {  // for backward-compatibility only
       roi_width = std::max(roi_width, (T)1.);
       roi_height = std::max(roi_height, (T)1.);
@@ -173,7 +173,8 @@ void ROIAlignForward(const int nthreads, const T* input, const T* rois,
           int index = index_n_c + ph * pooled_width + pw;
 
           T output_val = 0.;
-          T maxval = -10000;
+          T maxval = 0.;
+          bool max_flag = false;
           T maxidx_y = -1.f, maxidx_x = -1.f;
           for (int iy = 0; iy < roi_bin_grid_h; iy++) {
             const T y = roi_start_h + ph * bin_size_h +
@@ -188,10 +189,11 @@ void ROIAlignForward(const int nthreads, const T* input, const T* rois,
                       pc.w2 * offset_input[pc.pos2] +
                       pc.w3 * offset_input[pc.pos3] +
                       pc.w4 * offset_input[pc.pos4];
-              if (val > maxval) {
+              if (!max_flag || val > maxval) {
                 maxval = val;
                 maxidx_y = y;
                 maxidx_x = x;
+                max_flag = true;
               }
               output_val += val;
               pre_calc_index += 1;
@@ -209,7 +211,15 @@ void ROIAlignForward(const int nthreads, const T* input, const T* rois,
         }    // for pw
       }      // for ph
     }        // for c
-  }          // for n
+  };
+
+  // each RoI writes its own part of the output
+  const int64_t grain = std::max<int64_t>(
+      1, at::internal::GRAIN_SIZE /
+             std::max(1, channels * pooled_height * pooled_width));
+  at::parallel_for(0, n_rois, grain, [&](int64_t begin, int64_t end) {
+    for (int64_t n = begin; n < end; n++) pool_roi(n);
+  });
 }
 
 template <typename T>
@@ -345,7 +355,7 @@ void ROIAlignBackward(const int nthreads, const T* grad_output, const T* rois,
                                ? sampling_ratio
                                : ceilf(roi_width / pooled_width);
 
-      const T count = roi_bin_grid_h * roi_bin_grid_w;  // e.g. = 4
+      const T count = std::max(roi_bin_grid_h * roi_bin_grid_w, 1);  // e.g. = 4
       for (int iy = 0; iy < roi_bin_grid_h; iy++) {
         const T y = roi_start_h + ph * bin_size_h +
                     static_cast<T>(iy + .5f) * bin_size_h /

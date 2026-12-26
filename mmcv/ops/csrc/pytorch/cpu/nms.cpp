@@ -45,7 +45,8 @@ Tensor nms_cpu(Tensor boxes, Tensor scores, float iou_threshold, int offset) {
       auto w = std::max(0.f, xx2 - xx1 + offset);
       auto h = std::max(0.f, yy2 - yy1 + offset);
       auto inter = w * h;
-      auto ovr = inter / (iarea + areas[j] - inter);
+      auto denom = iarea + areas[j] - inter;
+      auto ovr = denom > 0.f ? inter / denom : 0.f;
       if (ovr > iou_threshold) select[_j] = false;
     }
   }
@@ -126,7 +127,8 @@ Tensor softnms_cpu(Tensor boxes, Tensor scores, Tensor dets,
       auto w = std::max(0.f, xx2 - xx1 + offset);
       auto h = std::max(0.f, yy2 - yy1 + offset);
       auto inter = w * h;
-      auto ovr = inter / (iarea + areas[pos] - inter);
+      auto denom = iarea + areas[pos] - inter;
+      auto ovr = denom > 0.f ? inter / denom : 0.f;
 
       float weight = 1.;
       if (method == 0) {
@@ -204,7 +206,8 @@ std::vector<std::vector<int> > nms_match_cpu(Tensor dets, float iou_threshold) {
       auto w = std::max(static_cast<float>(0), xx2 - xx1);
       auto h = std::max(static_cast<float>(0), yy2 - yy1);
       auto inter = w * h;
-      auto ovr = inter / (iarea + areas[j] - inter);
+      auto denom = iarea + areas[j] - inter;
+      auto ovr = denom > 0.f ? inter / denom : 0.f;
       if (ovr >= iou_threshold) {
         suppressed[j] = 1;
         v_i.push_back(j);

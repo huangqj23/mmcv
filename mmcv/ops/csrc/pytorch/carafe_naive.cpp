@@ -16,6 +16,7 @@ void CARAFENAIVEBackwardCUDAKernelLauncher(
 Tensor carafe_naive_forward(const Tensor &features_, const Tensor &masks_,
                             int64_t kernel_size, int64_t group_size,
                             int64_t scale_factor) {
+  CHECK_SAME_DEVICE(features_, masks_);
   at::DeviceGuard guard(features_.device());
   const Tensor features = features_.contiguous(), masks = masks_.contiguous();
   Tensor output =
@@ -23,6 +24,7 @@ Tensor carafe_naive_forward(const Tensor &features_, const Tensor &masks_,
                  features.size(2) * scale_factor,
                  features.size(3) * scale_factor},
                 features.options());
+  if (output.numel() == 0) return output;
   CARAFENAIVEForwardCUDAKernelLauncher(features, masks, output, kernel_size,
                                        group_size, scale_factor);
   return output;
@@ -31,11 +33,14 @@ Tensor carafe_naive_forward(const Tensor &features_, const Tensor &masks_,
 std::tuple<Tensor, Tensor> carafe_naive_backward(
     const Tensor &top_grad_, const Tensor &features_, const Tensor &masks_,
     int64_t kernel_size, int64_t group_size, int64_t scale_factor) {
+  CHECK_SAME_DEVICE(top_grad_, features_);
+  CHECK_SAME_DEVICE(top_grad_, masks_);
   at::DeviceGuard guard(features_.device());
   const Tensor top_grad = top_grad_.contiguous(),
                features = features_.contiguous(), masks = masks_.contiguous();
   Tensor bottom_grad = at::zeros_like(features);
   Tensor mask_grad = at::zeros_like(masks);
+  if (top_grad.numel() == 0) return {bottom_grad, mask_grad};
   CARAFENAIVEBackwardCUDAKernelLauncher(top_grad, features, masks, bottom_grad,
                                         mask_grad, kernel_size, group_size,
                                         scale_factor);

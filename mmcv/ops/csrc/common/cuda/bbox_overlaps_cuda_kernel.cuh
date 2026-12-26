@@ -2,7 +2,20 @@
 #ifndef BBOX_OVERLAPS_CUDA_KERNEL_CUH
 #define BBOX_OVERLAPS_CUDA_KERNEL_CUH
 
+#include <stdint.h>
+
 #include "pytorch_cuda_helper.hpp"
+
+// Match torch.max / torch.min and the CPU kernel: preserve NaN and double.
+template <typename T>
+__device__ __forceinline__ T nan_max(T a, T b) {
+  return (a > b || a != a) ? a : b;
+}
+
+template <typename T>
+__device__ __forceinline__ T nan_min(T a, T b) {
+  return (a < b || a != a) ? a : b;
+}
 
 template <typename T>
 __device__ __forceinline__ void load_bbox(const T* bbox, const int base, T& x1,
@@ -18,11 +31,18 @@ __device__ __forceinline__ void load_bbox<float>(const float* bbox,
                                                  const int base, float& x1,
                                                  float& y1, float& x2,
                                                  float& y2) {
-  const float4 bbox_offset = reinterpret_cast<const float4*>(bbox + base)[0];
-  x1 = bbox_offset.x;
-  y1 = bbox_offset.y;
-  x2 = bbox_offset.z;
-  y2 = bbox_offset.w;
+  if ((reinterpret_cast<uintptr_t>(bbox + base) & 15) == 0) {
+    const float4 bbox_offset = reinterpret_cast<const float4*>(bbox + base)[0];
+    x1 = bbox_offset.x;
+    y1 = bbox_offset.y;
+    x2 = bbox_offset.z;
+    y2 = bbox_offset.w;
+  } else {
+    x1 = bbox[base];
+    y1 = bbox[base + 1];
+    x2 = bbox[base + 2];
+    y2 = bbox[base + 3];
+  }
 }
 
 template <typename T>
@@ -46,15 +66,14 @@ __global__ void bbox_overlaps_cuda_kernel(const T* bbox1, const T* bbox2,
       load_bbox<T>(bbox2, base2, b2_x1, b2_y1, b2_x2, b2_y2);
       const T b2_area = (b2_x2 - b2_x1 + offset) * (b2_y2 - b2_y1 + offset);
 
-      const T left = fmaxf(b1_x1, b2_x1), right = fminf(b1_x2, b2_x2);
-      const T top = fmaxf(b1_y1, b2_y1), bottom = fminf(b1_y2, b2_y2);
-      const T width = fmaxf(right - left + offset, 0.f);
-      const T height = fmaxf(bottom - top + offset, 0.f);
+      const T left = nan_max(b1_x1, b2_x1), right = nan_min(b1_x2, b2_x2);
+      const T top = nan_max(b1_y1, b2_y1), bottom = nan_min(b1_y2, b2_y2);
+      const T width = nan_max(right - left + offset, T(0));
+      const T height = nan_max(bottom - top + offset, T(0));
       const T interS = width * height;
 
-      const T baseS =
-          fmaxf(mode == 0 ? b1_area + b2_area - interS : b1_area, T(offset));
-      ious[index] = interS / baseS;
+      const T baseS = mode == 0 ? b1_area + b2_area - interS : b1_area;
+      ious[index] = baseS == T(0) ? T(0) : interS / baseS;
     }
   } else {
     CUDA_1D_KERNEL_LOOP(index, num_bbox1 * num_bbox2) {
@@ -71,15 +90,14 @@ __global__ void bbox_overlaps_cuda_kernel(const T* bbox1, const T* bbox2,
       load_bbox<T>(bbox2, base2, b2_x1, b2_y1, b2_x2, b2_y2);
       const T b2_area = (b2_x2 - b2_x1 + offset) * (b2_y2 - b2_y1 + offset);
 
-      const T left = fmaxf(b1_x1, b2_x1), right = fminf(b1_x2, b2_x2);
-      const T top = fmaxf(b1_y1, b2_y1), bottom = fminf(b1_y2, b2_y2);
-      const T width = fmaxf(right - left + offset, 0.f);
-      const T height = fmaxf(bottom - top + offset, 0.f);
+      const T left = nan_max(b1_x1, b2_x1), right = nan_min(b1_x2, b2_x2);
+      const T top = nan_max(b1_y1, b2_y1), bottom = nan_min(b1_y2, b2_y2);
+      const T width = nan_max(right - left + offset, T(0));
+      const T height = nan_max(bottom - top + offset, T(0));
       const T interS = width * height;
 
-      const T baseS =
-          fmaxf(mode == 0 ? b1_area + b2_area - interS : b1_area, T(offset));
-      ious[index] = interS / baseS;
+      const T baseS = mode == 0 ? b1_area + b2_area - interS : b1_area;
+      ious[index] = baseS == T(0) ? T(0) : interS / baseS;
     }
   }
 }
@@ -94,11 +112,11 @@ __device__ __forceinline__ __half __half_area(const __half x1, const __half y1,
 }
 
 __device__ __forceinline__ __half __half_max(const __half a, const __half b) {
-  return __hge(a, b) ? a : b;
+  return (__hge(a, b) || __hisnan(a)) ? a : b;
 }
 
 __device__ __forceinline__ __half __half_min(const __half a, const __half b) {
-  return __hle(a, b) ? a : b;
+  return (__hle(a, b) || __hisnan(a)) ? a : b;
 }
 
 // fp16 won't provide much increase when aligned==true. It is useful when
@@ -132,10 +150,10 @@ __device__ void bbox_overlaps_cuda_kernel_half(
         __half_max(__hadd(__hsub(bottom, top), h_offset), __float2half(0.f));
     const __half interS = __hmul(width, height);
 
-    const __half baseS = __half_max(
-        mode == 0 ? __hsub(__hadd(b1_area, b2_area), interS) : b1_area,
-        h_offset);
-    ious[index] = __hdiv(interS, baseS);
+    const __half baseS =
+        mode == 0 ? __hsub(__hadd(b1_area, b2_area), interS) : b1_area;
+    ious[index] = __heq(baseS, __float2half(0.f)) ? __float2half(0.f)
+                                                  : __hdiv(interS, baseS);
   }
 }
 #endif  // __CUDA_ARCH__ >= 530

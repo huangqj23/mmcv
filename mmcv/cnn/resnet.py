@@ -92,6 +92,7 @@ class Bottleneck(nn.Module):
             conv2_stride = 1
         self.conv1 = nn.Conv2d(
             inplanes, planes, kernel_size=1, stride=conv1_stride, bias=False)
+        self.bn1 = nn.BatchNorm2d(planes)
         self.conv2 = nn.Conv2d(
             planes,
             planes,
@@ -100,8 +101,6 @@ class Bottleneck(nn.Module):
             padding=dilation,
             dilation=dilation,
             bias=False)
-
-        self.bn1 = nn.BatchNorm2d(planes)
         self.bn2 = nn.BatchNorm2d(planes)
         self.conv3 = nn.Conv2d(
             planes, planes * self.expansion, kernel_size=1, bias=False)
@@ -297,7 +296,7 @@ class ResNet(nn.Module):
         else:
             return tuple(outs)
 
-    def train(self, mode: bool = True) -> None:
+    def train(self, mode: bool = True) -> 'ResNet':
         super().train(mode)
         if self.bn_eval:
             for m in self.modules():
@@ -319,3 +318,4 @@ class ResNet(nn.Module):
                 mod.eval()
                 for param in mod.parameters():
                     param.requires_grad = False
+        return self

@@ -93,3 +93,12 @@ def test_resize_methods(target_size):
         print(merge_cell_out.shape, gt_out.shape)
         assert (merge_cell_out == gt_out).all()
         assert merge_cell_out.shape[-2:] == target_size
+
+
+def test_resize_mixed_dimensions():
+    # shrinking H while expanding W must interpolate instead of padding zeros
+    x = torch.ones(1, 4, 16, 8)
+    cell = BaseMergeCell(upsample_mode='nearest')
+    out = cell._resize(x, (8, 16))
+    assert out.shape == (1, 4, 8, 16)
+    assert torch.equal(out, torch.ones(1, 4, 8, 16))

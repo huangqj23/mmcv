@@ -3,10 +3,12 @@ import inspect
 from typing import Dict, Tuple, Union
 
 import torch.nn as nn
-from mmengine.registry import MODELS, cfg_type_matches
+from mmengine.registry import MODELS
 from mmengine.utils import is_tuple_of
 from mmengine.utils.dl_utils.parrots_wrapper import (SyncBatchNorm, _BatchNorm,
                                                      _InstanceNorm)
+
+from mmcv.utils.cfg_type import cfg_type_matches
 
 MODELS.register_module('BN', module=nn.BatchNorm2d)
 MODELS.register_module('BN1d', module=nn.BatchNorm1d)

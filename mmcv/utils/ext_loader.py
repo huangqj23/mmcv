@@ -9,13 +9,17 @@ works without it: the pure PyTorch ops (``point_sample``,
 """
 import importlib
 import importlib.util
-from typing import Any, Callable, List
+import threading
+from typing import Any, Callable, List, Optional
 
 import torch
 
 _loaded = False
+_failure: Optional[BaseException] = None
 _callbacks: List[Callable[[], None]] = []
 _seen = set()
+# reentrant: importing mmcv.ops below may reach load() again
+_lock = threading.RLock()
 
 
 def _constant_under_compile(fn):
@@ -32,11 +36,24 @@ def load() -> bool:
 
     Op modules call this right before ``torch.ops.mmcv.<op>``.
 
+    Other threads wait until the callbacks are done: an op called before its
+    autograd function is registered would silently return no gradient.
+
     Raises:
         ImportError: mmcv was installed without its compiled ops.
+        RuntimeError: a callback failed, now or in an earlier call. PyTorch
+            cannot repeat a registration, so the error stays.
     """
-    global _loaded
-    if not _loaded:
+    global _loaded, _failure
+    if _loaded:
+        return True
+    with _lock:
+        if _loaded:  # another thread was faster
+            return True
+        if _failure is not None:
+            raise RuntimeError(
+                'registering the mmcv ops failed earlier in this process'
+            ) from _failure
         try:
             importlib.import_module('mmcv._ext')
         except ImportError as e:
@@ -44,13 +61,17 @@ def load() -> bool:
                 'mmcv._ext is not available, so the compiled ops cannot run. '
                 'Build mmcv with MMCV_WITH_OPS=1 (and FORCE_CUDA=1 for the '
                 'CUDA kernels)') from e
-        _loaded = True
         # the op modules register the fake and autograd functions; import
         # them all, so torch.ops.mmcv is complete however the library was
         # first reached
         importlib.import_module('mmcv.ops')
-        while _callbacks:
-            _callbacks.pop(0)()
+        try:
+            while _callbacks:
+                _callbacks.pop(0)()
+        except BaseException as e:
+            _failure = e
+            raise
+        _loaded = True
     return True
 
 
@@ -69,6 +90,22 @@ def on_load(fn: Callable[[], None]) -> Callable[[], None]:
     else:
         _callbacks.append(fn)
     return fn
+
+
+def not_differentiable(op: str) -> None:
+    """Make a backward through ``op`` raise an error.
+
+    For the ops that compute a gradient. Without an autograd function PyTorch
+    takes their derivative as zero, with no more than a warning, and second
+    derivatives come out wrong. Call it in an :func:`on_load` function.
+    """
+
+    def _raise(ctx, *grads):
+        raise NotImplementedError(
+            f'{op} cannot be differentiated: second derivatives '
+            '(create_graph=True) are not implemented for this op')
+
+    torch.library.register_autograd(op, _raise)
 
 
 class _LazyExt:

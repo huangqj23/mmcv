@@ -19,7 +19,8 @@ void DeformRoIPoolForwardCUDAKernelLauncher(Tensor input, Tensor rois,
         deform_roi_pool_forward_cuda_kernel<scalar_t>
             <<<GET_BLOCKS(output_size), THREADS_PER_BLOCK, 0, stream>>>(
                 output_size, input.data_ptr<scalar_t>(),
-                rois.data_ptr<scalar_t>(), offset.data_ptr<scalar_t>(),
+                rois.data_ptr<scalar_t>(),
+                offset.numel() > 0 ? offset.data_ptr<scalar_t>() : nullptr,
                 output.data_ptr<scalar_t>(), pooled_height, pooled_width,
                 static_cast<scalar_t>(spatial_scale), sampling_ratio,
                 static_cast<scalar_t>(gamma), channels, height, width);
@@ -45,8 +46,11 @@ void DeformRoIPoolBackwardCUDAKernelLauncher(
             <<<GET_BLOCKS(output_size), THREADS_PER_BLOCK, 0, stream>>>(
                 output_size, grad_output.data_ptr<scalar_t>(),
                 input.data_ptr<scalar_t>(), rois.data_ptr<scalar_t>(),
-                offset.data_ptr<scalar_t>(), grad_input.data_ptr<scalar_t>(),
-                grad_offset.data_ptr<scalar_t>(), pooled_height, pooled_width,
+                offset.numel() > 0 ? offset.data_ptr<scalar_t>() : nullptr,
+                grad_input.data_ptr<scalar_t>(),
+                grad_offset.numel() > 0 ? grad_offset.data_ptr<scalar_t>()
+                                        : nullptr,
+                pooled_height, pooled_width,
                 static_cast<scalar_t>(spatial_scale), sampling_ratio,
                 static_cast<scalar_t>(gamma), channels, height, width);
       });

@@ -6,6 +6,14 @@ import torch
 
 from mmcv.utils import IS_CUDA_AVAILABLE, IS_MLU_AVAILABLE
 
+DEVICES = [
+    'cpu',
+    pytest.param(
+        'cuda',
+        marks=pytest.mark.skipif(
+            not IS_CUDA_AVAILABLE, reason='requires CUDA support'))
+]
+
 
 class Testnms:
 
@@ -40,8 +48,6 @@ class Testnms:
         assert np.allclose(inds.cpu().numpy(), np_inds)  # test gpu
 
     def test_softnms_allclose(self):
-        if not torch.cuda.is_available():
-            return
         from mmcv.ops import soft_nms
         np_boxes = np.array([[6.0, 3.0, 8.0, 7.0], [3.0, 6.0, 9.0, 11.0],
                              [3.0, 7.0, 10.0, 12.0], [1.0, 4.0, 13.0, 7.0]],
@@ -94,7 +100,7 @@ class Testnms:
             assert np.allclose(dets.cpu().numpy(), np_output[m]['dets'])
             assert np.allclose(inds.cpu().numpy(), np_output[m]['inds'])
 
-        if torch.__version__ != 'parrots':
+        if torch.cuda.is_available():
             boxes = boxes.cuda()
             scores = scores.cuda()
             for iou, sig, mscore, m in configs:
@@ -109,8 +115,6 @@ class Testnms:
                 assert np.allclose(inds.cpu().numpy(), np_output[m]['inds'])
 
     def test_nms_match(self):
-        if not torch.cuda.is_available():
-            return
         from mmcv.ops import nms, nms_match
         iou_thr = 0.6
         # empty input
@@ -143,6 +147,74 @@ class Testnms:
         wrong_dets = np.zeros((2, 3))
         with pytest.raises(AssertionError):
             nms_match(wrong_dets, iou_thr)
+
+    @pytest.mark.parametrize('dtype',
+                             [torch.half, torch.bfloat16, torch.double])
+    @pytest.mark.parametrize('device', DEVICES)
+    def test_dtypes(self, dtype, device):
+        # the kernels read float32 boxes, and used to reject anything else
+        from mmcv.ops import nms, nms_match, soft_nms
+        torch.manual_seed(0)
+        # exact in every dtype, so that the overlaps are the same
+        boxes = torch.randint(0, 64, (30, 4), device=device).float()
+        boxes[:, 2:] += boxes[:, :2] + 1
+        scores = torch.randperm(30, device=device).float() / 32
+        dets = torch.cat([boxes, scores[:, None]], 1)
+        for fn in (nms, soft_nms):
+            ref_dets, ref_inds = fn(boxes, scores, 0.3)
+            out_dets, out_inds = fn(boxes.to(dtype), scores.to(dtype), 0.3)
+            assert out_dets.dtype == dtype
+            assert torch.equal(out_inds, ref_inds)
+            assert torch.equal(out_dets, ref_dets.to(dtype))
+        groups, ref_groups = nms_match(dets.to(dtype),
+                                       0.3), nms_match(dets, 0.3)
+        assert len(groups) == len(ref_groups)
+        assert all(torch.equal(a, b) for a, b in zip(groups, ref_groups))
+
+    def test_nms_sorts_double_scores_as_double(self):
+        from mmcv.ops import nms
+        boxes = torch.tensor([[0., 0, 10, 10], [0, 0, 10, 10]])
+        scores = torch.tensor([0.5, 0.5 + 1e-12], dtype=torch.double)
+        assert nms(boxes, scores, 0.5)[1].tolist() == [1]
+
+    @pytest.mark.parametrize('nms_type', ['nms', 'soft_nms'])
+    @pytest.mark.parametrize('class_agnostic', [True, False])
+    @pytest.mark.parametrize('device', DEVICES)
+    def test_batched_nms_empty(self, nms_type, class_agnostic, device):
+        from mmcv.ops import batched_nms
+        empty = torch.empty(0, device=device)
+        dets, keep = batched_nms(
+            empty.reshape(0, 4), empty, empty.long(),
+            dict(type=nms_type, iou_threshold=0.5), class_agnostic)
+        assert dets.shape == (0, 5) and dets.dtype == torch.float
+        assert keep.shape == (0, ) and keep.dtype == torch.long
+
+    @pytest.mark.parametrize('dtype',
+                             [torch.half, torch.bfloat16, torch.double])
+    @pytest.mark.parametrize('nms_type', ['nms', 'soft_nms'])
+    @pytest.mark.parametrize('split_thr', [1, 10000])
+    @pytest.mark.parametrize('device', DEVICES)
+    def test_batched_nms_box_dtypes(self, dtype, nms_type, split_thr, device):
+        # 80 classes: the class offsets do not fit float16 / bfloat16 boxes
+        from mmcv.ops import batched_nms
+        torch.manual_seed(0)
+        boxes = torch.randint(0, 64, (200, 4), device=device).float()
+        boxes[:, 2:] += boxes[:, :2] + 1
+        scores = (torch.randperm(200).float() / 256).to(device, dtype)
+        idxs = torch.randint(0, 80, (200, ), device=device)
+        cfg = dict(type=nms_type, iou_threshold=0.3, split_thr=split_thr)
+        ref_dets, ref_keep = batched_nms(boxes, scores, idxs, cfg)
+        dets, keep = batched_nms(boxes.to(dtype), scores, idxs, cfg)
+        assert dets.dtype == dtype
+        assert torch.equal(keep, ref_keep)
+        assert torch.equal(dets, ref_dets.to(dtype))
+
+    def test_batched_nms_unknown_type(self):
+        from mmcv.ops import batched_nms
+        boxes = torch.tensor([[0., 0, 10, 10]])
+        with pytest.raises(ValueError, match='unknown nms type'):
+            batched_nms(boxes, torch.ones(1),
+                        torch.zeros(1).long(), dict(type='not_an_nms'))
 
     def test_batched_nms_half_scores(self):
         # the split path (at least split_thr boxes) wrote the float32 scores
@@ -220,3 +292,41 @@ class Testnms:
         assert len(seq_keep) == len(results['boxes'])
         # assert score is descending order
         assert ((seq_boxes[:, -1][1:] - seq_boxes[:, -1][:-1]) < 0).all()
+
+    @pytest.mark.parametrize('device', DEVICES)
+    def test_batched_nms_negative_coords(self, device):
+        from mmcv.ops import batched_nms
+        boxes = torch.tensor(
+            [[-10., -10., 0., 0.], [0., 0., 10., 10.], [-10., -10., 0., 0.]],
+            device=device)
+        scores = torch.tensor([0.9, 0.8, 0.7], device=device)
+        idxs = torch.tensor([0, 1, 1], device=device)
+        _, keep = batched_nms(boxes, scores, idxs,
+                              dict(type='nms', iou_threshold=0.5))
+        assert keep.tolist() == [0, 1, 2]
+
+    @pytest.mark.parametrize('device', DEVICES)
+    def test_batched_nms_class_agnostic_with_split_thr(self, device):
+        from mmcv.ops import batched_nms
+        boxes = torch.tensor([[0., 0., 10., 10.], [0., 0., 10., 10.]],
+                             device=device)
+        scores = torch.tensor([0.9, 0.8], device=device)
+        idxs = torch.tensor([0, 1], device=device)
+        _, keep = batched_nms(
+            boxes,
+            scores,
+            idxs,
+            dict(type='nms', iou_threshold=0.5, split_thr=1),
+            class_agnostic=True)
+        assert keep.tolist() == [0]
+
+    @pytest.mark.parametrize('method', ['linear', 'gaussian', 'naive'])
+    @pytest.mark.parametrize('device', DEVICES)
+    def test_soft_nms_zero_area(self, method, device):
+        from mmcv.ops import soft_nms
+        boxes = torch.tensor([[0., 0., 0., 0.], [0., 0., 0., 0.]],
+                             device=device)
+        scores = torch.tensor([0.9, 0.8], device=device)
+        dets, inds = soft_nms(boxes, scores, method=method)
+        assert torch.isfinite(dets).all()
+        assert inds.tolist() == [0, 1]
